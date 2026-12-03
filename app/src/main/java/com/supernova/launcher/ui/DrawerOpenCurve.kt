@@ -14,7 +14,7 @@ import kotlin.math.pow
 // wallpaper darkens linearly to about half; and the sheet's content is
 // invisible until the sheet is nearly half way up, then fades in over the
 // next 40% - until then the sheet is a bare panel with the search row on
-// its top edge. The fling settles in about 240 ms, decelerating.
+// its top edge. The fling settles with a decelerating curve.
 object DrawerOpenCurve {
     // Progress at which the desktop has fully faded.
     const val HOME_FADE_END = 0.3f
@@ -28,8 +28,10 @@ object DrawerOpenCurve {
 
     // The animated opens and closes, before the Animation speed pref: the
     // slide, and Zoom and Fade, which play in place.
-    const val SLIDE_MS = 240L
-    const val IN_PLACE_MS = 200L
+    // 1.25x playback speed: duration / 1.25, retaining the existing curves.
+    const val DURATION_SCALE = 0.8f
+    const val SLIDE_MS = 192L
+    const val IN_PLACE_MS = 160L
     // Zoom comes in from twice its size, as if from in front of the
     // screen, and leaves the same way, on every open and close.
     const val ZOOM_FROM = 2f

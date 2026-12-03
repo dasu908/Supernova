@@ -167,7 +167,7 @@
     <string name="drawer_tab_bar_hidden_note">Hidden — the drawer shows all apps</string>
     <string name="drawer_tab_bar_no_tabs">%1$s · add tabs in Drawer groups</string>
     <string name="drawer_frequent_row">Top row</string>
-    <string name="drawer_frequent_row_summary">A row of apps above the app list</string>
+    <string name="drawer_frequent_row_summary">Your most used apps over the last 7 days</string>
     <string name="drawer_sort_buttons">Sort buttons</string>
     <string name="drawer_sort_buttons_summary">Change the order from the top of the app list</string>
     <string name="drawer_sort_apps_desc">App order: %1$s</string>
@@ -189,6 +189,7 @@
     <string name="drawer_fast_scroller">Fast scroller</string>
     <string name="drawer_labels">Icon labels</string>
     <string name="drawer_sort">Sort order</string>
+    <string name="sort_alpha_action">Sort alphabetically</string>
     <string name="sort_alpha">Alphabetical</string>
     <string name="sort_alpha_reverse">Reverse alphabetical</string>
     <string name="sort_install">Newest installed</string>
@@ -332,7 +333,10 @@
     <string name="folder_scroll_horizontal">Horizontal pages</string>
     <string name="folder_icon_appearance">Folder icon appearance</string>
     <string name="folder_icon_shape">Background shape</string>
-    <string name="folder_icon_outline">Accent outline</string>
+    <string name="folder_icon_outline">Outline</string>
+    <string name="folder_outline_none">None</string>
+    <string name="folder_outline_accent">Accent</string>
+    <string name="folder_outline_light_gray">Subtle</string>
     <string name="folder_match_window_color">Match folder window color</string>
     <string name="folder_plate_color">Color</string>
     <string name="folder_columns">Columns</string>
@@ -849,6 +853,11 @@
     <string name="chip_spotify">Spotify</string>
     <string name="chip_google">Google</string>
     <string name="search_with">Search with</string>
+    <string name="search_results_apps">Apps</string>
+    <string name="search_results_actions">App actions</string>
+    <string name="search_results_folders">Folders</string>
+    <string name="search_results_contacts">Contacts</string>
+    <string name="search_results_cards">Cards</string>
     <string name="search_recent_header">Recent searches</string>
     <string name="search_recent_clear">Clear</string>
     <string name="search_recent_desc">Search again for %1$s</string>
@@ -901,6 +910,8 @@
 
     <!-- Phase 6: launch animation -->
     <string name="launch_animation">App animation</string>
+    <string name="launch_animation_preview_note">Preview of the requested effect. Android controls the app window and may use its own transition. Circle and Adaptive icon also animate here before the app opens.</string>
+    <string name="launch_animation_system_note">Uses your phone’s default app-opening animation, which varies by device and app.</string>
     <string name="anim_system">System default</string>
     <string name="anim_adaptive_icon">Adaptive icon</string>
     <string name="anim_circle">Circle</string>

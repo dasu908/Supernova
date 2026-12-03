@@ -20,6 +20,7 @@ import com.supernova.launcher.data.LauncherPrefs
 import com.supernova.launcher.data.Pref
 import com.supernova.launcher.data.WorkspaceGeometry
 import com.supernova.launcher.data.supernovaStore
+import com.supernova.launcher.ui.dp
 import com.supernova.launcher.widget.SupernovaWidgetHost
 import java.io.File
 import kotlin.math.abs
@@ -216,6 +217,261 @@ class LayoutEditTest {
         // With no app gone and no widget unbound since, which is the usual
         // case for a phone's own layout, it comes back whole.
         if (result.droppedMissingApps == 0 && result.widgetsNeedingRebind == 0) assertEquals(modelBefore, restored)
+    }
+
+    @Test
+    fun drawerFolderAppsKeepADraggedOrderAndCanSortAlphabetically() =
+        checkDrawerFolderReorder(com.supernova.launcher.ui.FolderScroll.HORIZONTAL)
+
+    @Test
+    fun verticallyScrollingDrawerFolderCanReorderAndSortAlphabetically() =
+        checkDrawerFolderReorder(com.supernova.launcher.ui.FolderScroll.VERTICAL)
+
+    private fun checkDrawerFolderReorder(scroll: com.supernova.launcher.ui.FolderScroll) {
+        val group = prepareDrawerReorder(scroll)
+        openTestDrawer()
+        val folder = By.desc(context.getString(R.string.folder_desc, group.name))
+        assertTrue(device.wait(Until.hasObject(folder), WAIT_MS))
+        device.findObject(folder).findObject(By.res(appId, "appIcon")).click()
+        assertTrue(shows("folderGrid"))
+        val icons = device.findObject(By.res(appId, "folderGrid")).findObjects(By.res(appId, "icon"))
+        assertTrue("not enough folder icons", icons.size >= 4)
+        dragBetween(icons.first().visibleCenter, icons[3].visibleCenter)
+        val scope = group.id
+        val saved = awaitDrawerOrder(scope)
+        assertNotNull("folder drag did not save an order", saved)
+        assertEquals(group.members, saved!!.toSet())
+        device.pressBack()
+        assertTrue(device.wait(Until.hasObject(folder), WAIT_MS))
+        device.findObject(folder).findObject(By.res(appId, "appIcon")).click()
+        assertTrue(shows("folderGrid"))
+        assertEquals(saved, awaitDrawerOrder(scope))
+        device.findObject(By.res(appId, "folderEditButton")).click()
+        val sort = By.text(context.getString(R.string.sort_alpha_action))
+        assertTrue(device.wait(Until.hasObject(sort), WAIT_MS))
+        device.findObject(sort).click()
+        assertEquals(emptyList<String>(), awaitDrawerOrder(scope, alphabetical = true))
+        device.pressBack()
+    }
+
+    private fun prepareDrawerReorder(
+        scroll: com.supernova.launcher.ui.FolderScroll
+    ): com.supernova.launcher.data.DrawerGroup {
+        val apps = graph.catalog.listLaunchableApps().filterNot { it.privateSpace || it.work }.take(6)
+        assertTrue(apps.size >= 4)
+        val group = com.supernova.launcher.data.DrawerGroup(
+            name = "Reorder test", id = "#reorder-test", keepInMain = true,
+            type = com.supernova.launcher.data.DrawerGroupType.FOLDER,
+            members = apps.map { "${it.userSerial}/${it.packageName}/${it.className}" }.toSet()
+        )
+        runBlocking {
+            graph.preferences.writeAll(prefsBefore.copy(
+                drawerGroups = setOf(group.encode()), drawerFolderOrders = "{}",
+                drawerTabBar = com.supernova.launcher.ui.DrawerTabBar.NONE,
+                drawerStyle = com.supernova.launcher.ui.DrawerStyle.VERTICAL_GRID,
+                drawerColumns = 3, drawerRows = 0, drawerFrequentRow = false,
+                folderColumns = 3, folderScroll = scroll,
+                drawerAutoKeyboard = false, drawerFoldersFirst = true, drawerLabels = true,
+                smartFolders = false, hiddenApps = emptySet(), desktopLocked = false,
+                gestureBindings = emptySet(), disableAnimations = true
+            ))
+        }
+        device.waitForIdle()
+        return group
+    }
+
+    private fun openTestDrawer() {
+        context.startActivity(
+            Intent(context, LauncherActivity::class.java)
+                .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        if (device.wait(Until.hasObject(By.res(appId, "drawerRecycler")), 1_000L)) return
+        assertTrue("launcher not visible: ${device.currentPackageName}", shows("workspacePager"))
+        device.waitForIdle()
+        device.swipe(device.displayWidth / 2, device.displayHeight * 2 / 3,
+            device.displayWidth / 2, device.displayHeight / 5, 90)
+        assertTrue(shows("drawerRecycler"))
+        device.waitForIdle()
+    }
+
+    private fun dragBetween(from: Point, to: Point) {
+        // Hold for the long-press menu, move past the drag threshold, and
+        // pause over the destination before letting go.
+        assertTrue(device.swipe(arrayOf(from, from, from, to, to), 100))
+        device.waitForIdle()
+    }
+
+    private fun awaitDrawerOrder(scope: String, alphabetical: Boolean = false): List<String>? = runBlocking {
+        repeat(POLLS) {
+            val raw = graph.preferences.snapshot().drawerFolderOrders
+            val order = com.supernova.launcher.data.DrawerFolderOrder.read(raw, scope)
+            if (order != null && (order.isEmpty() == alphabetical)) return@runBlocking order
+            delay(POLL_MS)
+        }
+        null
+    }
+
+    @Test
+    fun bottomDrawerSearchKeepsSectionOrderAndAnchorsAboveTheField() =
+        checkDrawerSearchPosition(com.supernova.launcher.ui.DrawerBarPlacement.BOTTOM)
+
+    @Test
+    fun bottomDrawerSearchWithOnlyAppsLeavesSpaceAbove() =
+        checkDrawerSearchPosition(com.supernova.launcher.ui.DrawerBarPlacement.BOTTOM, appsOnly = true)
+
+    @Test
+    fun topDrawerSearchKeepsItsAppMatchBelowTheField() =
+        checkDrawerSearchPosition(com.supernova.launcher.ui.DrawerBarPlacement.TOP)
+
+    @Test
+    fun bottomDrawerSearchStartsAtAppsWhenResultsOverflow() {
+        val chrome = graph.catalog.listLaunchableApps().firstOrNull { it.packageName == "com.android.chrome" }
+        val hasChromeActions = chrome != null && graph.catalog.appShortcuts(chrome.packageName, chrome.userSerial).isNotEmpty()
+        val bar = com.supernova.launcher.ui.SearchBarConfig.decode(prefsBefore.searchBarConfig)
+        runBlocking {
+            graph.preferences.writeAll(prefsBefore.copy(
+                searchBarConfig = bar.copy(drawer = bar.drawer.copy(
+                    enabled = true, globalOnTap = false,
+                    placement = com.supernova.launcher.ui.DrawerBarPlacement.BOTTOM.name
+                )).encode(),
+                drawerTabBar = com.supernova.launcher.ui.DrawerTabBar.NONE,
+                drawerStyle = com.supernova.launcher.ui.DrawerStyle.VERTICAL_GRID,
+                drawerAutoKeyboard = true, disableAnimations = true, hiddenApps = emptySet(),
+                searchShortcuts = true, searchContacts = false, searchCards = false,
+                searchFolders = false, searchCalculator = false, searchAppsOneRow = false,
+                searchChips = "GOOGLE", searchWebProvider = com.supernova.launcher.search.WebProvider.GOOGLE
+            ))
+        }
+        openTestDrawer()
+        var results: androidx.recyclerview.widget.RecyclerView? = null
+        instrumentation.runOnMainSync {
+            val activity = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
+                .filterIsInstance<LauncherActivity>().single()
+            val list = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.drawerSearchResults)
+            results = list
+            // Guarantee overflow, including on tablets and with floating IMEs.
+            list.layoutParams = list.layoutParams.apply { height = context.dp(180) }
+        }
+        try {
+            device.findObject(By.res(appId, "drawerSearch")).click()
+            device.waitForIdle()
+            device.findObject(By.res(appId, "drawerSearch")).text = "c"
+            // The action can be below the viewport, so inspect the attached
+            // adapter rather than requiring its view to be visible.
+            val atStart = runBlocking {
+                repeat(POLLS) {
+                    var ready = false
+                    instrumentation.runOnMainSync {
+                        val list = results!!
+                        // Wait for late actions when shortcut access is available;
+                        // otherwise Apps and Search with still guarantee overflow.
+                        val minSections = if (hasChromeActions) 4 else 2
+                        ready = (list.adapter?.itemCount ?: 0) >= minSections &&
+                            !list.canScrollVertically(-1) && list.canScrollVertically(1)
+                    }
+                    if (ready) return@runBlocking true
+                    delay(POLL_MS)
+                }
+                false
+            }
+            assertTrue("overflowing results must start at Apps after late actions arrive", atStart)
+            assertTrue(device.hasObject(By.res(appId, "searchSectionTitle")
+                .text(context.getString(R.string.search_results_apps))))
+        } finally {
+            instrumentation.runOnMainSync {
+                results?.let { list ->
+                    list.layoutParams = list.layoutParams.apply {
+                        height = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkDrawerSearchPosition(
+        placement: com.supernova.launcher.ui.DrawerBarPlacement,
+        appsOnly: Boolean = false
+    ) {
+        val apps = graph.catalog.listLaunchableApps().filterNot { it.privateSpace || it.work }
+        val app = apps.firstOrNull { it.packageName == "com.android.chrome" } ?: apps.first { it.label.length >= 3 }
+        val key = "${app.userSerial}/${app.packageName}/${app.className}"
+        val label = modelBefore.appOverrides[key]?.customLabel ?: app.label
+        val bar = com.supernova.launcher.ui.SearchBarConfig.decode(prefsBefore.searchBarConfig)
+        runBlocking {
+            graph.preferences.writeAll(prefsBefore.copy(
+                searchBarConfig = bar.copy(drawer = bar.drawer.copy(
+                    enabled = true, globalOnTap = false, placement = placement.name
+                )).encode(),
+                drawerTabBar = com.supernova.launcher.ui.DrawerTabBar.NONE,
+                drawerStyle = com.supernova.launcher.ui.DrawerStyle.VERTICAL_GRID,
+                drawerAutoKeyboard = true, disableAnimations = true, hiddenApps = emptySet(),
+                searchShortcuts = false, searchContacts = false, searchCards = false,
+                searchFolders = false, searchCalculator = false, searchAppsOneRow = true,
+                searchChips = "GOOGLE", searchWebProvider = com.supernova.launcher.search.WebProvider.GOOGLE
+            ))
+        }
+        openTestDrawer()
+        device.findObject(By.res(appId, "drawerSearch")).click()
+        device.waitForIdle()
+        device.findObject(By.res(appId, "drawerSearch")).text = label
+        assertTrue("app match did not appear", shows("topHitRow"))
+        if (appsOnly) {
+            // Exercise a short, apps-only result set through the real drawer's
+            // attached adapter and layout manager, without a web fallback.
+            instrumentation.runOnMainSync {
+                val activity = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
+                    .filterIsInstance<LauncherActivity>().single()
+                val list = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.drawerSearchResults)
+                val adapter = list.adapter as com.supernova.launcher.ui.SearchResultsAdapter
+                adapter.setAppearance(prefsBefore.copy(searchChips = "NONE"),
+                    android.graphics.Color.BLUE, android.graphics.Color.BLACK,
+                    android.graphics.Color.WHITE, android.graphics.Color.BLACK)
+                adapter.submitResults(
+                    listOf(com.supernova.launcher.search.SearchResult.App(app)), label,
+                    com.supernova.launcher.ui.SearchResultsAdapter.TopHit(app, emptyList())
+                )
+            }
+            device.waitForIdle()
+        }
+        val bottom = placement == com.supernova.launcher.ui.DrawerBarPlacement.BOTTOM
+        val positioned = awaitSearchPosition(bottom)
+        if (!positioned) device.takeScreenshot(File(context.cacheDir, "drawer-search-position.png"))
+        assertTrue("results group is too far from the search field: " +
+            "${device.findObject(By.res(appId, "topHitRow"))?.visibleBounds} / " +
+            "${device.findObject(By.res(appId, "drawerSearchField"))?.visibleBounds}", positioned)
+        val appBounds = device.findObject(By.res(appId, "topHitRow")).visibleBounds
+        if (appsOnly) {
+            assertEquals(1, device.findObjects(By.res(appId, "searchSectionTitle")).size)
+        } else {
+            val providers = device.findObject(By.text(context.getString(R.string.search_with))).visibleBounds
+            assertTrue("search providers must follow apps at either placement", providers.top >= appBounds.bottom)
+        }
+        if (bottom) {
+            val results = device.findObject(By.res(appId, "drawerSearchResults")).visibleBounds
+            assertTrue("unused space must stay above the bottom results group", appBounds.top > results.top + results.height() / 4)
+        }
+        device.findObject(By.res(appId, "drawerSearch")).text = ""
+    }
+
+    private fun awaitSearchPosition(bottom: Boolean): Boolean = runBlocking {
+        val maxGap = ((if (bottom) 25 else 72) * context.resources.displayMetrics.density).toInt()
+        repeat(POLLS) {
+            // Anchor the group, preserving section order at either placement.
+            val sections = device.findObjects(By.res(appId, "searchSectionTitle"))
+            val match = (if (bottom) sections.lastOrNull() else sections.firstOrNull())?.parent?.visibleBounds
+            val field = device.findObject(By.res(appId, "drawerSearchField"))?.visibleBounds
+            if (match != null && field != null) {
+                val gap = if (bottom) field.top - match.bottom else match.top - field.bottom
+                // This works with a full keyboard or a floating handwriting
+                // toolbar: the card follows wherever the field actually sits.
+                if (gap in 0..maxGap) return@runBlocking true
+            }
+            delay(POLL_MS)
+        }
+        false
     }
 
     // The icons on the page that only one view on screen is called by.

@@ -14,8 +14,8 @@ class AppUsage(
 }
 
 // The drawer's orders: the app list by DrawerSort, the top row by how
-// recently its apps were opened. Apps level on the measure keep name order (LabelOrder), so a
-// list never shuffles between two opens.
+// often its apps were opened this week. Apps level on the measure keep
+// name order (LabelOrder), so a list never shuffles between two opens.
 object DrawerOrder {
 
     fun sorted(apps: List<LaunchableApp>, sort: DrawerSort, usage: AppUsage): List<LaunchableApp> =
@@ -40,7 +40,7 @@ object DrawerOrder {
     }
 
     // Only apps opened at least once: a never-opened app is not "most used".
-    private fun mostUsedRow(apps: List<LaunchableApp>, usage: AppUsage, limit: Int): List<LaunchableApp> =
+    fun mostUsedRow(apps: List<LaunchableApp>, usage: AppUsage, limit: Int): List<LaunchableApp> =
         byName(apps.filter { usage.count(it) > 0 }).sortedByDescending(usage::count).take(limit)
 
     // The recently opened apps newest first, then the rest by how often they

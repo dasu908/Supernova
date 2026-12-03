@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.supernova.launcher.ui.DrawerSort
+import com.supernova.launcher.ui.FolderOutlineColor
 import com.supernova.launcher.ui.ScrollEffect
 import com.supernova.launcher.ui.theme.ThemeMode
 import kotlinx.serialization.json.Json
@@ -35,6 +36,18 @@ class PrefRegistryTest {
     @Test
     fun `an empty store reads as the defaults`() {
         assertEquals(LauncherPrefs(), LauncherPreferences.decode(emptyPreferences()))
+    }
+
+    @Test
+    fun `existing folder outlines keep the accent color`() {
+        val stored = mutablePreferencesOf(Pref.folderIconOutline.key to true)
+        val prefs = LauncherPreferences.decode(stored)
+        assertTrue(prefs.folderIconOutline)
+        assertEquals(FolderOutlineColor.ACCENT, prefs.folderIconOutlineColor)
+
+        val restored = Json.decodeFromString<LauncherPrefs>("""{"folderIconOutline":true}""")
+        assertTrue(restored.folderIconOutline)
+        assertEquals(FolderOutlineColor.ACCENT, restored.folderIconOutlineColor)
     }
 
     // Each key holding something other than its default, the same store has

@@ -59,8 +59,7 @@ enum class AnimationSpeed(val factor: Float) {
 // launchWithAnimation plays them; ADAPTIVE_ICON is the default.
 @kotlinx.serialization.Serializable(with = LaunchAnimation.Names::class)
 enum class LaunchAnimation {
-    // Launcher3's own launch, the clip reveal from the icon: the same
-    // launch as REVEAL.
+    // Let Android choose its own transition, without custom launch options.
     SYSTEM,
     // The icon's color fills the screen from it as a circle, then the app
     // fades in (LaunchPrelude.circle).

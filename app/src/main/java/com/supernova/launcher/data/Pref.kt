@@ -19,6 +19,7 @@ import com.supernova.launcher.ui.DrawerTabContent
 import com.supernova.launcher.ui.DrawerTabStyle
 import com.supernova.launcher.ui.DrawerTransition
 import com.supernova.launcher.ui.FolderMode
+import com.supernova.launcher.ui.FolderOutlineColor
 import com.supernova.launcher.ui.FolderPreviewStyle
 import com.supernova.launcher.ui.FolderScroll
 import com.supernova.launcher.ui.IndicatorStyle
@@ -228,6 +229,7 @@ object Pref {
     val drawerActionButtons = text("drawer_action_buttons")
     val drawerIsolateTabs = bool("drawer_isolate_tabs")
     val drawerSort = choice("drawer_sort", DrawerSort.entries)
+    val drawerFolderOrders = text("drawer_folder_orders")
     val drawerSortButtons = bool("drawer_sort_buttons")
     val drawerWorkTab = bool("drawer_work_tab")
     val drawerDefaultTab = text("drawer_default_tab")
@@ -267,6 +269,7 @@ object Pref {
     val folderScroll = choice("folder_scroll", FolderScroll.entries)
     val folderIconShape = text("folder_icon_shape")
     val folderIconOutline = bool("folder_icon_outline")
+    val folderIconOutlineColor = choice("folder_icon_outline_color", FolderOutlineColor.entries)
     val folderMatchWindowColor = bool("folder_match_window_color")
     val folderPlateColor = text("folder_plate_color")
     val folderBadges = bool("folder_badges")

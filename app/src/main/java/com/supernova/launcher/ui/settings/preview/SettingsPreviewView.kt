@@ -11,12 +11,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.drawable.toDrawable
+import androidx.core.view.updateLayoutParams
 import com.supernova.launcher.R
 import com.supernova.launcher.data.ItemType
 import com.supernova.launcher.data.LaunchableApp
 import com.supernova.launcher.data.LauncherPrefs
 import com.supernova.launcher.ui.BadgeLook
 import com.supernova.launcher.ui.DockBgStyle
+import com.supernova.launcher.ui.DrawerTileFit.Companion.LABEL_GAP_DP
 import com.supernova.launcher.ui.FolderIconDrawable
 import com.supernova.launcher.ui.FolderPreviewStyle
 import com.supernova.launcher.ui.IconFitRoom
@@ -34,6 +36,7 @@ import com.supernova.launcher.ui.textSizeOf
 import com.supernova.launcher.ui.theme.StyleConfig
 import com.supernova.launcher.ui.theme.Styles
 import com.supernova.launcher.ui.theme.SurfaceId
+import kotlin.math.roundToInt
 
 // Renders one PreviewKind from a LauncherPrefs snapshot. bind() rebuilds the
 // tree and resolves surface colors (committed prefs only); tick() runs on
@@ -879,8 +882,8 @@ class SettingsPreviewView @JvmOverloads constructor(
                 ),
                 shape = FolderIconDrawable.plateShape(prefs.folderIconShape, prefs),
                 customSpec = com.supernova.launcher.data.CustomShapeSpec.decode(prefs.iconShapeCustom),
-                outlineColor = if (prefs.folderIconOutline) resolved.accent else 0,
-                outlineWidthPx = 2f * resources.displayMetrics.density,
+                outlineColor = FolderIconDrawable.outlineColor(prefs, resolved.accent),
+                outlineWidthPx = prefs.folderIconOutlineColor.widthDp * resources.displayMetrics.density,
                 prioritizeFirst = prefs.folderPrioritizeFirst,
                 glass = FolderIconDrawable.glassFor(prefs),
                 shadow = prefs.iconShadow
@@ -941,11 +944,12 @@ class SettingsPreviewView @JvmOverloads constructor(
             }
             repeat(columns) { col ->
                 val (app, icon) = apps.getOrNull(rowIndex * columns + col) ?: return@repeat
-                val column = iconColumn(icon.copied(), app.label, keepInsideSlot = true)
-                // A member tile's own padding (item_icon.xml), which its
-                // icon stays inside.
+                val column = iconColumn(icon.copied(), app.label, keepInsideSlot = true, labelGapDp = LABEL_GAP_DP)
+                // Match FolderMemberAdapter's room between rows and the
+                // shared tile's horizontal inset.
                 val inset = dp(HOME_ITEM_PADDING_DP)
-                column.setPadding(inset, inset, inset, inset)
+                val rowPadding = resources.getDimensionPixelSize(R.dimen.folder_member_padding_vertical)
+                column.setPadding(inset, rowPadding, inset, rowPadding)
                 slotViews += column
                 folderCells += column
                 cells.addView(column, LinearLayout.LayoutParams(cell, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -953,8 +957,7 @@ class SettingsPreviewView @JvmOverloads constructor(
             card.addView(
                 cells,
                 LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { gravity = Gravity.CENTER_HORIZONTAL }
             )
         }
@@ -980,6 +983,7 @@ class SettingsPreviewView @JvmOverloads constructor(
     private fun folderNameRow(resolved: com.supernova.launcher.ui.theme.ResolvedSurface): View {
         val title = TextView(context).apply {
             text = context.getString(R.string.folder)
+            gravity = Gravity.CENTER
             maxLines = 1
             setTextColor(resolved.text)
             textSizeOf(R.dimen.text_body)
@@ -996,11 +1000,19 @@ class SettingsPreviewView @JvmOverloads constructor(
             setPadding(dp(FOLDER_COUNT_PAD_DP), dp(FOLDER_TITLE_PAD_DP), dp(FOLDER_COUNT_PAD_DP), 0)
         }
         folderCountView = count
+        val balance = View(context)
+        val actions = LinearLayout(context).apply { addView(count) }
+        actions.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            if (balance.layoutParams.width != view.width) {
+                balance.updateLayoutParams { width = view.width }
+            }
+        }
         val nameRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            addView(balance, LinearLayout.LayoutParams(0, 0))
             addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(count)
+            addView(actions)
         }
         folderNameRow = nameRow
         return nameRow
@@ -1098,13 +1110,12 @@ class SettingsPreviewView @JvmOverloads constructor(
     // The providers' marks under the web row, as the chips set them.
     private fun searchMarks(prefs: LauncherPrefs, resolved: com.supernova.launcher.ui.theme.ResolvedSurface): View? {
         if (com.supernova.launcher.search.SearchChip.decode(prefs.searchChips).isEmpty()) return null
-        val marks = com.supernova.launcher.ui.FrequentAppsRowView(context)
-        marks.bind(
-            com.supernova.launcher.ui.SearchMarks.entries(
-                context, prefs, com.supernova.launcher.data.IconRenderer(context), resolved.accent
-            ) {},
-            com.supernova.launcher.ui.SearchMarks.MARK_DP
-        )
+        val marks = com.supernova.launcher.ui.SearchGridView(context).apply { columns = SEARCH_DEMO_COLS }
+        com.supernova.launcher.ui.SearchMarks.entries(
+            context, prefs, com.supernova.launcher.data.IconRenderer(context), resolved.accent
+        ) {}.forEach { entry ->
+            entry.icon?.let { marks.addView(iconColumn(it, entry.label, keepInsideSlot = true)) }
+        }
         return marks
     }
 
@@ -1282,7 +1293,10 @@ class SettingsPreviewView @JvmOverloads constructor(
             apps.take(columns).forEach { (app, icon) ->
                 // The drawer's labels wrap to two lines (item_drawer_app.xml)
                 // unless Single-line labels is on (#326).
-                row.addView(iconColumn(icon, app.label, labelLines = 2, keepInsideSlot = true), slotParams())
+                row.addView(iconColumn(
+                    icon, app.label, labelLines = 2, keepInsideSlot = true,
+                    labelGapDp = LABEL_GAP_DP
+                ), slotParams())
             }
             items.addView(row, matchWidth())
         }
@@ -1543,7 +1557,8 @@ class SettingsPreviewView @JvmOverloads constructor(
         icon: Drawable,
         label: CharSequence,
         labelLines: Int = 1,
-        keepInsideSlot: Boolean = false
+        keepInsideSlot: Boolean = false,
+        labelGapDp: Int = 0
     ): LinearLayout {
         val column = LinearLayout(context)
         column.orientation = LinearLayout.VERTICAL
@@ -1570,6 +1585,7 @@ class SettingsPreviewView @JvmOverloads constructor(
         column.addView(
             text,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = (labelGapDp * resources.displayMetrics.density).roundToInt() }
         )
         return column
     }
@@ -1760,7 +1776,7 @@ class SettingsPreviewView @JvmOverloads constructor(
         // bg_folder's built-in radius, the fallback the real window uses.
         const val DEFAULT_FOLDER_RADIUS_DP = 24f
         const val IMMERSIVE_STAGE_SCRIM = -0x4D000000
-        const val SEARCH_DEMO_COLS = 5
+        const val SEARCH_DEMO_COLS = 4
         // The Home strip's height and the range of
         // desktop columns it mirrors, one icon per column.
         const val HOME_HEIGHT_DP = 144

@@ -28,9 +28,11 @@ object UsageKeys {
     // "userSerial/pkg/cls=count" entries, for most-used sort.
     val launchCounts: Preferences.Key<Set<String>> = stringSetPreferencesKey("launch_counts")
 
-    // "key=epochMillis" for the most recently opened apps (the drawer's
-    // recents row).
+    // "key=epochMillis" for recently-used sorting and the search row.
     val recentLaunches: Preferences.Key<Set<String>> = stringSetPreferencesKey("recent_launches")
+
+    // Per-app launch timestamps for the drawer's rolling seven-day ranking.
+    val weeklyLaunches: Preferences.Key<Set<String>> = stringSetPreferencesKey("weekly_launches")
 
     // The last shown dock page for dockRememberPosition. Positional state,
     // not configuration.
@@ -40,7 +42,8 @@ object UsageKeys {
     // lose recency order).
     val searchRecents: Preferences.Key<String> = stringPreferencesKey("search_recents")
 
-    val all: List<Preferences.Key<*>> = listOf(launchCounts, recentLaunches, dockPageState, searchRecents)
+    val all: List<Preferences.Key<*>> =
+        listOf(launchCounts, recentLaunches, weeklyLaunches, dockPageState, searchRecents)
 }
 
 // An install from before the split holds these keys in the main store: they

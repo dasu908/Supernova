@@ -3,10 +3,9 @@ package com.supernova.launcher.ui
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.view.View
 import androidx.core.net.toUri
-import com.supernova.launcher.data.LauncherPrefs
 import com.supernova.launcher.runLogged
+import com.supernova.launcher.search.SearchChip
 
 // The app stores on the device: every app that opens a market:// details
 // link and can be launched (Play Store, F-Droid, Galaxy Store, Aurora and
@@ -33,18 +32,18 @@ object AppStores {
         )
     }
 
-    // The store button: opens the only store installed, or a menu of them
-    // when there are several. Without prefs to style the menu, the first.
-    fun open(anchor: View, prefs: LauncherPrefs?) {
-        val context = anchor.context
+    // Prefer Android's default market handler; with no default, the installed
+    // list puts Play Store first. Use the same store for its home and searches.
+    fun open(context: Context, query: String = "") {
         val stores = installed(context)
-        val direct = stores.singleOrNull() ?: stores.firstOrNull().takeIf { prefs == null }
-        when {
-            direct != null -> runLogged("open app store") { context.startActivity(direct.launch) }
-            prefs != null && stores.isNotEmpty() ->
-                ChoiceMenu.showActions(anchor, prefs, stores.map { it.label }) { index ->
-                    runLogged("open app store") { context.startActivity(stores[index].launch) }
-                }
+        val probe = Intent(Intent.ACTION_VIEW, "market://details?id=${context.packageName}".toUri())
+        val defaultPackage = context.packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+        val store = stores.firstOrNull { it.packageName == defaultPackage } ?: stores.firstOrNull() ?: return
+        val term = query.trim()
+        val intent = if (term.isEmpty()) store.launch else {
+            Intent(Intent.ACTION_VIEW, SearchChip.PLAY_STORE.url(term).toUri()).setPackage(store.packageName)
         }
+        runLogged("open app store") { context.startActivity(intent) }
     }
 }

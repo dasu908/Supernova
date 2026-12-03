@@ -12,6 +12,7 @@ import com.google.android.material.radiobutton.MaterialRadioButton
 import com.supernova.launcher.R
 import com.supernova.launcher.databinding.SheetMotionChoiceBinding
 import com.supernova.launcher.ui.LauncherViewModel
+import com.supernova.launcher.ui.LaunchAnimation
 import com.supernova.launcher.ui.Sheets
 import com.supernova.launcher.ui.settings.preview.DrawerPreviewView
 import com.supernova.launcher.ui.settings.preview.LaunchPreviewView
@@ -78,6 +79,18 @@ object MotionChoiceSheet {
         box.addView(view, fill())
         box.setOnClickListener { replay() }
 
+        fun playChoice(index: Int) {
+            if (preview is ChoicePreview.Launch) {
+                val system = ChoicePreview.Launch.values.getOrNull(index) == LaunchAnimation.SYSTEM
+                box.visibility = if (system) View.GONE else View.VISIBLE
+                binding.motionNote.visibility = View.VISIBLE
+                binding.motionNote.setText(
+                    if (system) R.string.launch_animation_system_note else R.string.launch_animation_preview_note
+                )
+            }
+            play(index)
+        }
+
         val group = binding.motionOptions
         choice.labels.forEachIndexed { index, label ->
             val row = MaterialRadioButton(activity).apply {
@@ -96,10 +109,10 @@ object MotionChoiceSheet {
             val index = (0 until group.childCount).firstOrNull { group.getChildAt(it).id == checkedId }
             if (index != null) {
                 choice.onPick(index)
-                play(index)
+                playChoice(index)
             }
         }
-        play(choice.selected.coerceAtLeast(0))
+        playChoice(choice.selected.coerceAtLeast(0))
 
         sheet.setContentView(binding.root)
         sheet.show()
@@ -123,7 +136,9 @@ object MotionChoiceSheet {
                 val copy = icon.constantState?.newDrawable(activity.resources)?.mutate() ?: icon
                 viewModel.appCatalog().dominantColorOf(copy.toBitmap(SAMPLE_SIZE, SAMPLE_SIZE))
             } ?: activity.getColor(R.color.textSecondary)
-            val view = LaunchPreviewView(activity, icons, columns, color)
+            val view = LaunchPreviewView(
+                activity, icons, columns, color, viewModel.state.value.prefs.animationSpeed.factor
+            )
             Triple(view, { i: Int -> ChoicePreview.Launch.values.getOrNull(i)?.let(view::show) }, view::replay)
         }
         is ChoicePreview.Drawer -> {

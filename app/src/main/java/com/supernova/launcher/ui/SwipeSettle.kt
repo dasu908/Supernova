@@ -35,9 +35,8 @@ class SwipeSettle private constructor(
     private fun left(t: Float): Float = (1f + rate * t) * exp(-omega * t)
 
     companion object {
-        // How long a release from a standstill takes: the same as the drawer's
-        // own slide (DrawerController.SLIDE_MS), at the user's request - 320
-        // and 400 were tried and read as slow. Half the travel is done in
+        // Base time for a release from a standstill. The drawer now plays
+        // this curve 1.25x faster; the feed keeps the base timing. Half the travel is done in
         // under a quarter of it and nine tenths by half way; the rest is the
         // ease into place.
         const val NOMINAL_MS = 240L

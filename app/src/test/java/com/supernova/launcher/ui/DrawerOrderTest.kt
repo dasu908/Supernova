@@ -80,6 +80,20 @@ class DrawerOrderTest {
     }
 
     @Test
+    fun frequentRowRanksByCountInsteadOfRecencyAndKeepsNameOrderForTies() {
+        val used = usage(counts = mapOf(camera to 9, maps to 3, bank to 3), recent = listOf(zoom, maps))
+        assertEquals(listOf("Camera", "Bank"), labels(DrawerOrder.mostUsedRow(apps, used, limit = 2)))
+        assertEquals(listOf("Camera", "Bank", "maps"), labels(DrawerOrder.mostUsedRow(apps, used, limit = 5)))
+    }
+
+    @Test
+    fun frequentRowLeavesOutAppsThatAreNoLongerVisible() {
+        val used = usage(counts = mapOf(camera to 9, maps to 3))
+        assertEquals(listOf("maps"), labels(DrawerOrder.mostUsedRow(listOf(bank, maps), used, limit = 5)))
+        assertEquals(emptyList<String>(), labels(DrawerOrder.mostUsedRow(apps, usage(), limit = 5)))
+    }
+
+    @Test
     fun anEmptyHistoryLeavesTheUsageRowEmpty() {
         assertEquals(emptyList<String>(), row(usage(), limit = 4))
     }

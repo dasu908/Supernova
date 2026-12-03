@@ -26,6 +26,7 @@ import com.supernova.launcher.data.LauncherPrefs
 import com.supernova.launcher.data.SettingEnumSerializer
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @kotlinx.serialization.Serializable(with = FolderPreviewStyle.Names::class)
@@ -49,8 +50,9 @@ enum class FolderPreviewStyle {
 // Folder preview: a plate with member icons arranged per the chosen style -
 // tiled grids, offset stack, rotated fan, a single row, or icon rings. The
 // plate clips to `shape` when one is set (plateShape: the folder's own pick,
-// else the icons'), and can carry an accent outline; member icons are kept
-// inside the plate. It is dressed as the icons are: a glass pane for
+// else the icons'), and can carry an outline. Grid members sit over the
+// plate, including its curved corners; other styles clip inside it.
+// It is dressed as the icons are: a glass pane for
 // iconGlass, the icons' drop shadow for iconShadow.
 class FolderIconDrawable(
     private val members: List<Drawable>,
@@ -70,6 +72,8 @@ class FolderIconDrawable(
     // The icons' drop shadow, cast by the plate's outline.
     private val shadow: Boolean = false
 ) : Drawable() {
+
+    private val layoutStyle = FolderPreviewPick.resolvedStyle(style, members.size)
 
     private val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = plateColor
@@ -103,6 +107,7 @@ class FolderIconDrawable(
 
     // Plate path rebuilt only when bounds change, never in draw().
     private var platePath = Path()
+    private var gridCells: List<Rect> = emptyList()
 
     override fun onBoundsChange(bounds: Rect) {
         val size = bounds.width().toFloat()
@@ -121,37 +126,73 @@ class FolderIconDrawable(
                 )
             }
         }
+        gridCells = gridSide?.let { side ->
+            List(minOf(members.size, side * side)) { gridBounds(it, side) }
+        } ?: emptyList()
         plate?.recycle()
         plate = null
     }
 
     override fun draw(canvas: Canvas) {
         if (bounds.isEmpty) return
+        drawPlate(canvas)
+
+        val floatingGrid = gridSide != null
+        if (floatingGrid) {
+            drawMembers(canvas)
+        } else {
+            if (members.isNotEmpty()) canvas.withClip(platePath) { drawMembers(this) }
+            outlinePaint?.let { canvas.drawPath(platePath, it) }
+        }
+    }
+
+    // The transition uses the same plate and exact grid slots as the icon.
+    // Custom, stacked and prioritized previews retain the card transition.
+    internal val gridSide: Int?
+        get() = when {
+            prioritizeFirst -> null
+            layoutStyle == FolderPreviewStyle.GRID -> 2
+            layoutStyle == FolderPreviewStyle.GRID_3X3 -> 3
+            else -> null
+        }
+
+    internal fun drawPlate(canvas: Canvas) {
+        if (bounds.isEmpty) return
         val painted = plate ?: paintPlate().also { plate = it }
         canvas.drawBitmap(
             painted, (bounds.left - margin).toFloat(), (bounds.top - margin).toFloat(), bitmapPaint
         )
 
-        if (members.isNotEmpty()) {
-            canvas.withClip(platePath) { drawMembers(this) }
-        }
-
-        outlinePaint?.let { canvas.drawPath(platePath, it) }
+        if (gridSide != null) outlinePaint?.let { canvas.drawPath(platePath, it) }
     }
+
+    internal fun gridMemberBounds(): List<Rect> = gridCells.map(::Rect)
+
+    // About how round the plate's corners are, as a share of its size: the
+    // open card's outline starts from it. Only its first frames show it,
+    // under the cross-fade from the icon, so an estimate per shape is enough.
+    internal val plateCornerFraction: Float
+        get() = when (shape) {
+            null -> 0.24f
+            IconShape.CIRCLE -> 0.5f
+            IconShape.SQUARE -> 0f
+            IconShape.SQUIRCLE -> 0.38f
+            else -> 0.3f
+        }
 
     private fun drawMembers(canvas: Canvas) {
         if (prioritizeFirst) {
             drawPrioritized(canvas)
             return
         }
-        when (style) {
-            FolderPreviewStyle.GRID -> drawGrid(canvas)
+        when (layoutStyle) {
+            FolderPreviewStyle.GRID -> drawGrid(canvas, shownFour)
             FolderPreviewStyle.STACK -> drawStack(canvas)
             FolderPreviewStyle.FAN -> drawFan(canvas)
             FolderPreviewStyle.LINE -> drawLine(canvas)
             FolderPreviewStyle.RADIAL -> drawRadial(canvas, shownSeven, ringScale = 0.26f, centerScale = 0.34f)
             FolderPreviewStyle.RADIAL_DENSE -> drawRadial(canvas, shownNine, ringScale = 0.22f, centerScale = 0.30f)
-            FolderPreviewStyle.GRID_3X3 -> drawGrid3x3(canvas)
+            FolderPreviewStyle.GRID_3X3 -> drawGrid(canvas, shownNine)
         }
     }
 
@@ -219,18 +260,23 @@ class FolderIconDrawable(
         }
     }
 
-    private fun drawGrid(canvas: Canvas) {
-        val padding = bounds.width() * 0.12f
-        val gap = bounds.width() * 0.04f
-        val cell = ((bounds.width() - (padding * 2) - gap) / 2f).toInt()
-        shownFour.forEachIndexed { index, drawable ->
-            val col = index % 2
-            val row = index / 2
-            val left = (bounds.left + padding + col * (cell + gap)).toInt()
-            val top = (bounds.top + padding + row * (cell + gap)).toInt()
-            drawable.setBounds(left, top, left + cell, top + cell)
+    // Small, balanced insets let the outer icons sit over the plate's corners.
+    private fun drawGrid(canvas: Canvas, shown: List<Drawable>) {
+        shown.forEachIndexed { index, drawable ->
+            drawable.bounds = gridCells[index]
             drawable.draw(canvas)
         }
+    }
+
+    private fun gridBounds(index: Int, side: Int): Rect {
+        val size = bounds.width()
+        val padding = (size * 0.04f).roundToInt()
+        val gap = size * 0.06f
+        val cell = ((size - padding * 2 - gap * (side - 1)) / side).toInt()
+        val step = (size - padding * 2 - cell).toFloat() / (side - 1)
+        val left = bounds.left + padding + (index % side * step).roundToInt()
+        val top = bounds.top + padding + (index / side * step).roundToInt()
+        return Rect(left, top, left + cell, top + cell)
     }
 
     // Up to three icons overlapping toward the bottom-right, first on top.
@@ -316,21 +362,6 @@ class FolderIconDrawable(
         }
     }
 
-    // Nine mini icons tiled 3 x 3.
-    private fun drawGrid3x3(canvas: Canvas) {
-        val padding = bounds.width() * 0.10f
-        val gap = bounds.width() * 0.03f
-        val cell = ((bounds.width() - (padding * 2) - gap * 2) / 3f).toInt()
-        shownNine.forEachIndexed { index, drawable ->
-            val col = index % 3
-            val row = index / 3
-            val left = (bounds.left + padding + col * (cell + gap)).toInt()
-            val top = (bounds.top + padding + row * (cell + gap)).toInt()
-            drawable.setBounds(left, top, left + cell, top + cell)
-            drawable.draw(canvas)
-        }
-    }
-
     override fun getIntrinsicWidth(): Int = sizePx
 
     override fun getIntrinsicHeight(): Int = sizePx
@@ -344,6 +375,9 @@ class FolderIconDrawable(
 
     companion object {
         const val DEFAULT_PLATE_COLOR = 0x59FFFFFF
+
+        fun outlineColor(prefs: LauncherPrefs, accent: Int): Int =
+            if (prefs.folderIconOutline) prefs.folderIconOutlineColor.color(accent) else 0
 
         // The plate: the folder window's colour when matched, else the
         // picked one (Default = see-through white).

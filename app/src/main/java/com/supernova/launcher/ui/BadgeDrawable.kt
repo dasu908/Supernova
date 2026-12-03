@@ -70,7 +70,7 @@ data class BadgeSpec(
 // - DYNAMIC: the notification's own picture (see BadgeFace) in a circle,
 //   or a dot when there is no picture yet.
 class BadgeDrawable(
-    private val icon: Drawable,
+    internal val icon: Drawable,
     private val count: Int,
     private val spec: BadgeSpec,
     private val density: Float,

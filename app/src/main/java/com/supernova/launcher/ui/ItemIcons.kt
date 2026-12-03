@@ -161,31 +161,39 @@ class ItemIcons(private val context: Context, private val viewModel: LauncherVie
         )
             ?.let { return it }
         val late = onLate?.let { LateIcons() }
-        val memberIcons = previewMembers(viewModel.folderMembers(folder.id)).mapNotNull { member ->
+        val members = viewModel.folderMembers(folder.id)
+        val memberIcons = previewMembers(members).map { member ->
             if (member.itemType == ItemType.FOLDER) {
-                return@mapNotNull innerFolderIcon(member, onLate, late)
+                return@map innerFolderIcon(member, onLate, late)
             }
-            PausedIcon.of(previewMemberIcon(member, onLate, late), viewModel.state.value, member.userSerial)
+            PausedIcon.of(
+                previewMemberIcon(member, onLate, late), viewModel.state.value, member.userSerial
+            ) ?: emptySlot()
         }
         val pending = onLate != null && late?.start(viewModel.appCatalog(), onLate) == true
-        return if (pending && pendingAsNull) null else composedFolderIcon(memberIcons)
+        return if (pending && pendingAsNull) null else composedFolderIcon(memberIcons, members.size)
     }
 
     // A folder inside the previewed one (#369) takes its place as its own
     // icon, drawn from its apps alone: its own folders leave empty places,
     // so a preview never goes more than a level deeper.
-    private fun innerFolderIcon(folder: LauncherItem, onLate: (() -> Unit)?, late: LateIcons?): Drawable =
-        customFolderIcon(
+    private fun innerFolderIcon(folder: LauncherItem, onLate: (() -> Unit)?, late: LateIcons?): Drawable {
+        val members = viewModel.folderMembers(folder.id)
+        return customFolderIcon(
             folder.iconBase64, folder.customIconPack, folder.customIconName, folder.iconRaw, isFolder = true
         ) ?: composedFolderIcon(
-            previewMembers(viewModel.folderMembers(folder.id)).mapNotNull { member ->
+            previewMembers(members).map { member ->
                 if (member.itemType == ItemType.FOLDER) {
                     emptySlot()
                 } else {
-                    PausedIcon.of(previewMemberIcon(member, onLate, late), viewModel.state.value, member.userSerial)
+                    PausedIcon.of(
+                        previewMemberIcon(member, onLate, late), viewModel.state.value, member.userSerial
+                    ) ?: emptySlot()
                 }
-            }
+            },
+            members.size
         )
+    }
 
     // One member's place in a folder preview: rendered now without `late`,
     // else from the cache or an empty place while it renders.
@@ -249,41 +257,43 @@ class ItemIcons(private val context: Context, private val viewModel: LauncherVie
         members: List<LaunchableApp>,
         nested: Boolean,
         late: LateIcons?
-    ): Drawable =
+    ): Drawable {
         customFolderIcon(group.iconBase64, group.iconPack, group.iconName, group.iconRaw, isFolder = true)
-            ?: composedFolderIcon(
-                previewMembers(
-                    if (nested) viewModel.drawerFolderContents(group, members) else members.map(GroupPick::App)
-                ).mapNotNull { pick ->
-                    when (pick) {
-                        is GroupPick.App -> PausedIcon.of(
-                            if (late == null) {
-                                viewModel.appCatalog().iconFor(pick.app)
-                            } else {
-                                cachedOrLater(pick.app, late = late) ?: emptySlot()
-                            },
-                            viewModel.state.value, pick.app.userSerial
-                        )
-                        is GroupPick.Folder ->
-                            drawerFolderIcon(pick.group, viewModel.drawerFolderApps(pick.group), false, late)
-                    }
-                }
-            )
+            ?.let { return it }
+        val contents = if (nested) viewModel.drawerFolderContents(group, members) else members.map(GroupPick::App)
+        return composedFolderIcon(
+            previewMembers(contents).map { pick ->
+                when (pick) {
+                    is GroupPick.App -> PausedIcon.of(
+                        if (late == null) {
+                            viewModel.appCatalog().iconFor(pick.app)
+                        } else {
+                            cachedOrLater(pick.app, late = late) ?: emptySlot()
+                        },
+                        viewModel.state.value, pick.app.userSerial
+                    )
+                    is GroupPick.Folder ->
+                        drawerFolderIcon(pick.group, viewModel.drawerFolderApps(pick.group), false, late)
+                } ?: emptySlot()
+            },
+            contents.size
+        )
+    }
 
     // A member's place in a preview while its icon renders.
     private fun emptySlot(): Drawable = android.graphics.Color.TRANSPARENT.toDrawable()
 
-    // The members a folder's preview draws: the window's own order, picked
-    // as the window lays them out (FolderPreviewPick). The dense styles
-    // (3x3, dense ring) show up to nine.
+    // The preview keeps the window's top-left rows, filling vacant tail
+    // slots from overflow (FolderPreviewPick). Grid grows from
+    // 2x2 to 3x3 above four members; the dense styles show up to nine.
     private fun <T> previewMembers(members: List<T>): List<T> {
         val prefs = viewModel.state.value.prefs
-        val columns = FolderPopup.columnsFor(
-            context, members.size, prefs.folderColumns, prefs.folderMode == FolderMode.IMMERSIVE,
-            if (prefs.folderMatchDesktop) prefs.iconScale else prefs.folderIconScale
-        )
         return FolderPreviewPick.shown(
-            members, columns, prefs.folderPreviewStyle, prefs.folderPrioritizeFirst, PREVIEW_MEMBERS
+            members, prefs.folderPreviewStyle, prefs.folderPrioritizeFirst, PREVIEW_MEMBERS,
+            FolderPopup.columnsFor(
+                context, members.size, prefs.folderColumns, prefs.folderMode == FolderMode.IMMERSIVE,
+                if (prefs.folderMatchDesktop) prefs.iconScale else prefs.folderIconScale
+            )
         )
     }
 
@@ -316,7 +326,7 @@ class ItemIcons(private val context: Context, private val viewModel: LauncherVie
     // The one FolderIconDrawable factory: workspace/dock previews and drawer
     // folder entries all run through it so the folder-icon appearance prefs
     // (shape, outline, clip, window color) apply everywhere.
-    fun composedFolderIcon(icons: List<Drawable>): Drawable {
+    private fun composedFolderIcon(icons: List<Drawable>, memberCount: Int): Drawable {
         val prefs = viewModel.state.value.prefs
         val resolvedFolder = Styles.resolve(context, prefs)
             .of(SurfaceId.FOLDER)
@@ -328,14 +338,16 @@ class ItemIcons(private val context: Context, private val viewModel: LauncherVie
                 icon.constantState?.newDrawable(context.resources)?.mutate() ?: icon
             },
             context.dp(ICON_DP),
-            style = prefs.folderPreviewStyle,
+            // Resolve from the whole folder before cropping or skipping an
+            // unavailable app icon, so the grid keeps the correct size.
+            style = FolderPreviewPick.resolvedStyle(prefs.folderPreviewStyle, memberCount),
             plateColor = FolderIconDrawable.plateColor(
                 prefs.folderMatchWindowColor, prefs.folderPlateColor, resolvedFolder.surface
             ),
             shape = FolderIconDrawable.plateShape(prefs.folderIconShape, prefs),
             customSpec = CustomShapeSpec.decode(prefs.iconShapeCustom),
-            outlineColor = if (prefs.folderIconOutline) resolvedFolder.accent else 0,
-            outlineWidthPx = 2f * context.resources.displayMetrics.density,
+            outlineColor = FolderIconDrawable.outlineColor(prefs, resolvedFolder.accent),
+            outlineWidthPx = prefs.folderIconOutlineColor.widthDp * context.resources.displayMetrics.density,
             prioritizeFirst = prefs.folderPrioritizeFirst,
             glass = FolderIconDrawable.glassFor(prefs),
             shadow = prefs.iconShadow

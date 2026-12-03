@@ -12,6 +12,7 @@ import com.supernova.launcher.ui.DrawerTabContent
 import com.supernova.launcher.ui.DrawerTabStyle
 import com.supernova.launcher.ui.DrawerTransition
 import com.supernova.launcher.ui.FolderMode
+import com.supernova.launcher.ui.FolderOutlineColor
 import com.supernova.launcher.ui.FolderPreviewStyle
 import com.supernova.launcher.ui.FolderScroll
 import com.supernova.launcher.ui.IndicatorStyle
@@ -251,7 +252,7 @@ data class LauncherPrefs(
     // Isolate tabs: a sideways swipe on the list stays on the tab.
     val drawerTabsNoSwipe: Boolean = false,
     val drawerTabsLoop: Boolean = false,
-    // The top row over the drawer list: the recently opened apps.
+    // The top row over the drawer list: the most used apps in the last seven days.
     val drawerFrequentRow: Boolean = true,
     // Keep the scroll position across close/reopen instead of resetting to top.
     val drawerRememberPosition: Boolean = false,
@@ -300,6 +301,8 @@ data class LauncherPrefs(
     // isolation); folder-type groups always did.
     val drawerIsolateTabs: Boolean = false,
     val drawerSort: DrawerSort = DrawerSort.ALPHA,
+    // Drawer folders keep their own member order, independent of the main list.
+    val drawerFolderOrders: String = "{}",
     // The sort button at the top of the drawer's list. Off by default.
     val drawerSortButtons: Boolean = false,
     // On by default; it only shows with a work profile.
@@ -379,8 +382,9 @@ data class LauncherPrefs(
     // IconShape name clipping the folder preview plate; "" = the default
     // rounded plate.
     val folderIconShape: String = "",
-    // 2dp FOLDER-accent stroke around the plate.
+    // Outline enabled; kept as a flag so existing settings and backups retain it.
     val folderIconOutline: Boolean = false,
+    val folderIconOutlineColor: FolderOutlineColor = FolderOutlineColor.ACCENT,
     // Plate uses the resolved FOLDER window surface instead of the
     // translucent default plate.
     val folderMatchWindowColor: Boolean = false,

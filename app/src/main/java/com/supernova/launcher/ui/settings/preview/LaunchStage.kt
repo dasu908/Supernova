@@ -5,15 +5,17 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.view.Gravity
 import android.view.View
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import com.supernova.launcher.R
 import com.supernova.launcher.ui.LaunchAnimation
+import com.supernova.launcher.ui.LaunchMotion
+import com.supernova.launcher.ui.IconLift
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -38,7 +40,6 @@ internal class LaunchStage(
     }
 
     private val decelerate = DecelerateInterpolator(DECELERATE)
-    private val aggressive = PathInterpolator(AGGRESSIVE_X1, 0f, 0f, 1f)
     private val accelerateCubic = AccelerateInterpolator(ACCELERATE_CUBIC)
 
     init {
@@ -73,15 +74,15 @@ internal class LaunchStage(
     }
 
     // `o` ms into the open of a style drawn here.
-    fun open(style: LaunchAnimation, o: Long, icon: Rect) {
+    fun open(style: LaunchAnimation, o: Long, icon: Rect, speed: Float = 1f) {
         window.visibility = View.VISIBLE
         when (style) {
-            LaunchAnimation.ADAPTIVE_ICON -> adaptive(o, icon)
-            LaunchAnimation.CIRCLE -> circle(o, icon)
+            LaunchAnimation.ADAPTIVE_ICON -> adaptive(o, icon, speed)
+            LaunchAnimation.CIRCLE -> circle(o, icon, speed)
             LaunchAnimation.ZOOM -> scaleUp(fraction(o, ZOOM_MS, decelerate), icon)
-            // Reveal, and System, whose launch is the same clip reveal. The
-            // anim-resource styles end with the window in place, as here.
-            else -> reveal(fraction(o, REVEAL_MS, decelerate), icon)
+            LaunchAnimation.REVEAL -> reveal(fraction(o, REVEAL_MS, decelerate), icon)
+            // System has no simulated transition. Resource styles end at rest.
+            else -> Unit
         }
     }
 
@@ -115,32 +116,42 @@ internal class LaunchStage(
 
     // The icon lifts toward the centre, swelling as it fades, and the app
     // scales up out of it.
-    private fun adaptive(o: Long, icon: Rect) {
+    private fun adaptive(o: Long, icon: Rect, speed: Float) {
         target?.alpha = 0f
         lift.visibility = View.VISIBLE
-        val p = fraction(o, LIFT_MS, aggressive)
-        val grow = lerp(1f, max(host.width, host.height) / icon.width().toFloat() * LIFT_COVER, p)
-        lift.translationX = lerp(icon.left.toFloat(), (host.width - icon.width()) / 2f, p)
-        lift.translationY = lerp(icon.top.toFloat(), (host.height - icon.height()) / 2f, p)
-        lift.scaleX = grow
-        lift.scaleY = grow
-        lift.alpha = 1f - ((o - LIFT_FADE_AT) / LIFT_FADE_MS.toFloat()).coerceIn(0f, 1f)
-        if (o < SCALE_UP_AT) {
+        val motion = IconLift(
+            icon.left.toFloat(), icon.top.toFloat(), icon.width().toFloat(), icon.height().toFloat(),
+            host.width.toFloat(), host.height.toFloat(),
+            (target?.height ?: icon.height()).coerceAtLeast(icon.height()).toFloat()
+        )
+        val frame = LaunchMotion.liftBounds(motion, RectF(icon), o / speed)
+        lift.pivotX = 0f
+        lift.pivotY = 0f
+        lift.translationX = frame.left
+        lift.translationY = frame.top
+        lift.scaleX = frame.width() / lift.width.coerceAtLeast(1)
+        lift.scaleY = frame.height() / lift.height.coerceAtLeast(1)
+        lift.alpha = motion.alpha(o / speed)
+        val handOff = (motion.handOffMs * speed).toLong()
+        if (o < handOff) {
             window.visibility = View.INVISIBLE
         } else {
-            scaleUp(fraction(o - SCALE_UP_AT, ZOOM_MS, decelerate), icon)
+            val origin = LaunchMotion.liftBounds(motion, RectF(icon), motion.handOffMs)
+            val bounds = Rect().also { origin.round(it) }
+            scaleUp(fraction(o - handOff, ZOOM_MS, decelerate), bounds)
         }
     }
 
-    // The icon's colour fills the screen as a circle from it, then the app
-    // fades in (launch_fade_enter).
-    private fun circle(o: Long, icon: Rect) {
+    // The same fill duration and easing as LaunchPrelude; only the system's
+    // subsequent app-window fade is illustrative.
+    private fun circle(o: Long, icon: Rect, speed: Float) {
         circle.visibility = View.VISIBLE
         circle.cx = icon.exactCenterX()
         circle.cy = icon.exactCenterY()
         val far = hypot(max(circle.cx, host.width - circle.cx), max(circle.cy, host.height - circle.cy))
-        circle.radius = far * fraction(o, CIRCLE_MS, decelerate)
-        window.alpha = fraction(o - CIRCLE_MS, FADE_MS, accelerateCubic)
+        val fillMs = (LaunchMotion.CIRCLE_MS * speed).toLong().coerceAtLeast(1L)
+        circle.radius = far * fraction(o, fillMs, LaunchMotion.circleCurve)
+        window.alpha = fraction(o - fillMs, FADE_MS, accelerateCubic)
     }
 
     private fun lerp(a: Float, b: Float, f: Float): Float = a + (b - a) * f
@@ -179,16 +190,6 @@ internal class LaunchStage(
     private companion object {
         const val REVEAL_MS = 350L
         const val ZOOM_MS = 300L
-        // Launcher3's floating icon: 450ms on its aggressive ease, gone
-        // 25-75ms in, the app scaling up from it at about 60ms.
-        const val LIFT_MS = 450L
-        const val LIFT_FADE_AT = 25L
-        const val LIFT_FADE_MS = 50L
-        const val LIFT_COVER = 0.5f
-        const val SCALE_UP_AT = 60L
-        const val AGGRESSIVE_X1 = 0.2f
-        // LauncherActivity's CIRCLE_FILL_MS and launch_fade_enter's length.
-        const val CIRCLE_MS = 280L
         const val FADE_MS = 150L
         const val DECELERATE = 1.5f
         const val ACCELERATE_CUBIC = 1.5f

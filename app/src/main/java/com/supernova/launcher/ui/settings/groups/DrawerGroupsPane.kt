@@ -38,6 +38,8 @@ class DrawerGroupsPane(
     private val editFolderIcon: (DrawerGroup) -> Unit
 ) : GroupListAdapter.Listener {
 
+    var onNavigate: (Boolean, () -> Unit) -> Unit = { _, change -> change() }
+
     private val binding = PaneDrawerGroupsBinding.inflate(activity.layoutInflater, container, true)
     private val icons = GroupIcons(activity, viewModel, itemIcons)
     private val builder = GroupListBuilder(activity, viewModel)
@@ -137,29 +139,35 @@ class DrawerGroupsPane(
     // way; false on the list, which Back leaves as any settings page.
     fun handleBack(): Boolean {
         if (editing == null) return false
-        editPage.commitName()
-        activity.getSystemService(InputMethodManager::class.java)
-            ?.hideSoftInputFromWindow(binding.root.windowToken, 0)
-        editing = null
-        title = null
-        awaiting = null
-        refresh()
+        onNavigate(true) {
+            editPage.commitName()
+            activity.getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(binding.root.windowToken, 0)
+            editing = null
+            title = null
+            awaiting = null
+            refresh()
+        }
         return true
     }
 
     override fun open(group: DrawerGroup) {
-        editing = group.id
-        title = group.name
-        refresh()
+        onNavigate(false) {
+            editing = group.id
+            title = group.name
+            refresh()
+        }
     }
 
     override fun add(type: DrawerGroupType) {
         NewGroupSheet.show(activity, viewModel, type) { created ->
-            editing = created.id
-            title = created.name
-            awaiting = created.id
-            pickAppsFor = created.id
-            refresh()
+            onNavigate(false) {
+                editing = created.id
+                title = created.name
+                awaiting = created.id
+                pickAppsFor = created.id
+                refresh()
+            }
         }
     }
 

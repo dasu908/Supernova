@@ -35,12 +35,12 @@ enum class IconShape {
         // Cubic handle length approximating a quarter circle.
         private const val CIRCLE_HANDLE = 0.5523f
 
-        // A squircle's handle, as a share of the way from a curve's end
-        // to the corner it rounds. 0.55 - what both squircles used - is
-        // the circle's own constant, so Squircle drew a plain circle and a
-        // custom squircle corner matched a round one. At 0.92 the outline
-        // reaches about 1.19 of the radius on the diagonal, where a circle
-        // reaches 1.0 and a square 1.41.
+        // Broad, continuous corners matching the reference icon silhouette.
+        // A longer handle makes this four-curve outline look too square.
+        private const val SQUIRCLE_ICON_HANDLE = 0.72f
+
+        // Custom corners retain their stronger squircle profile so saved
+        // per-corner designs keep their shape.
         private const val SQUIRCLE_HANDLE = 0.92f
     }
 
@@ -79,7 +79,7 @@ enum class IconShape {
         // Superellipse-ish outline built from four cubic curves.
         val c = size * 0.5f
         val r = size * 0.5f
-        val k = r * SQUIRCLE_HANDLE
+        val k = r * SQUIRCLE_ICON_HANDLE
         path.moveTo(c, c - r)
         path.cubicTo(c + k, c - r, c + r, c - k, c + r, c)
         path.cubicTo(c + r, c + k, c + k, c + r, c, c + r)

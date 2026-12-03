@@ -34,6 +34,11 @@ object AnimationScale {
     // The launcher's own switch, from the settings.
     @Volatile private var launcherAnimations = true
 
+    // Touch feedback uses a fixed, short duration rather than a transition's
+    // playback speed, but still follows the launcher's master motion switch.
+    val touchFeedbackEnabled: Boolean
+        get() = launcherAnimations && ValueAnimator.areAnimatorsEnabled()
+
     // The scale the system last gave this process.
     @Volatile private var systemScale = 1f
 

@@ -103,6 +103,8 @@
              over. The label titles the card. -->
         <activity
             android:name=".SettingsActivity"
+            android:enableOnBackInvokedCallback="true"
+            tools:targetApi="33"
             android:exported="false"
             android:label="@string/settings_launcher_label"
             android:launchMode="singleTask"

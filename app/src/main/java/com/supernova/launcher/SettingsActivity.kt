@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.BackEventCompat
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
@@ -39,6 +40,7 @@ import com.supernova.launcher.data.LaunchableApp
 import com.supernova.launcher.data.LauncherPrefs
 import com.supernova.launcher.data.LockMethod
 import com.supernova.launcher.data.Pref
+import com.supernova.launcher.data.PrefWrite
 import com.supernova.launcher.data.TabFolders
 import com.supernova.launcher.databinding.ActivitySettingsBinding
 import com.supernova.launcher.databinding.DialogCustomShapeBinding
@@ -55,6 +57,7 @@ import com.supernova.launcher.gesture.HomeButtonAction
 import com.supernova.launcher.notification.SupernovaNotificationListener
 import com.supernova.launcher.ui.Animations
 import com.supernova.launcher.ui.ChoiceMenu
+import com.supernova.launcher.ui.FolderOutlineColor
 import com.supernova.launcher.ui.FolderPreviewStyle
 import com.supernova.launcher.ui.LabelStyler
 import com.supernova.launcher.ui.LauncherViewModel
@@ -70,6 +73,7 @@ import com.supernova.launcher.ui.settings.SettingsAdapter
 import com.supernova.launcher.ui.settings.SettingsCatalogue
 import com.supernova.launcher.ui.settings.SettingsSearchIndex
 import com.supernova.launcher.ui.settings.SettingsSection
+import com.supernova.launcher.ui.settings.SettingsPageMotion
 import com.supernova.launcher.ui.settings.StylePickerSheet
 import com.supernova.launcher.ui.textSizeOf
 import com.supernova.launcher.ui.theme.PaletteSourceMode
@@ -138,6 +142,37 @@ class SettingsActivity : AppCompatActivity() {
 
     // null = the section list; non-null = inside that section.
     private var currentSection: SettingsSection? = null
+    private lateinit var pageMotion: SettingsPageMotion
+
+    private data class PageKey(val tab: Tab, val section: Int?, val group: String?, val search: Boolean)
+
+    private fun pageKey() = PageKey(currentTab, currentSection?.title,
+        groupsPane?.editing.takeIf { onGroupsPage() }, searchActive)
+
+    private fun backDestination(): PageKey? = when {
+        searchActive -> pageKey().copy(search = false)
+        landedFromDrawer() -> null
+        onGroupsPage() && groupsPane?.editing != null -> pageKey().copy(group = null)
+        styleFromList && currentTab == Tab.STYLE && currentSection == null ->
+            PageKey(Tab.SETTINGS, null, null, false)
+        currentSection != null -> PageKey(currentTab, currentSection?.title?.let(subPageParents::get), null, false)
+        else -> null
+    }
+
+    private fun animatePageChange(back: Boolean = false, change: () -> Unit) {
+        if (::pageMotion.isInitialized) {
+            pageMotion.navigate(pageKey(), ::pageKey, back) {
+                if (::adapter.isInitialized) showPageWhole()
+                change()
+            }
+        } else {
+            change()
+        }
+    }
+
+    private fun updateBackCallback() {
+        backCallback.isEnabled = backDestination() != null
+    }
     private lateinit var previews: PreviewController
     // The one view living in previewPane; created on first use.
     private var paneView: com.supernova.launcher.ui.settings.preview.SettingsPreviewView? = null
@@ -329,8 +364,21 @@ class SettingsActivity : AppCompatActivity() {
     // leaves the page. The callback can sit above the keyboard's own: it is
     // re-registered whenever search turns it on, after the keyboard opened.
     private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            val keyboard = ViewCompat.getRootWindowInsets(binding.root)
+                ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            if (!keyboard) pageMotion.startBack(backDestination(), backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT)
+        }
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) = pageMotion.progressBack(backEvent.progress)
+
+        override fun handleOnBackCancelled() = pageMotion.cancelBack()
+
         override fun handleOnBackPressed() {
-            if (hideKeyboardIfShown()) return
+            if (hideKeyboardIfShown()) {
+                pageMotion.cancelBack()
+                return
+            }
             navigateBack()
         }
     }
@@ -351,7 +399,9 @@ class SettingsActivity : AppCompatActivity() {
         imm?.hideSoftInputFromWindow(binding.root.windowToken, 0)
     }
 
-    private fun navigateBack() {
+    private fun navigateBack() = animatePageChange(back = true) { performNavigateBack() }
+
+    private fun performNavigateBack() {
         val parent = currentSection?.title?.let(subPageParents::get)
         when {
             searchActive -> setSearchActive(false)
@@ -408,6 +458,7 @@ class SettingsActivity : AppCompatActivity() {
         appliedText = com.supernova.launcher.ui.theme.CustomAccent.settingsText(this, viewModel.state.value.prefs)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        pageMotion = SettingsPageMotion(binding.root, binding.settingsPage) { viewModel.state.value.prefs }
         // Edge-to-edge, like the launcher window: the toolbar takes the status
         // bar and the tab bar takes the navigation bar, so the background runs
         // to both edges.
@@ -783,6 +834,7 @@ class SettingsActivity : AppCompatActivity() {
         val surface = resolved.surface
         pageSurface = surface
         binding.root.setBackgroundColor(surface)
+        binding.settingsPage.setBackgroundColor(surface)
         // The clock sits on this background: dark icons on a light one, like
         // a yellow Background in dark mode (#281).
         WindowCompat.getInsetsController(window, binding.root).isAppearanceLightStatusBars =
@@ -859,7 +911,13 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        pageMotion.settle()
         saveOpenAccordions()
+    }
+
+    override fun onDestroy() {
+        pageMotion.settle(clearHistory = true)
+        super.onDestroy()
     }
 
     // The open Advanced sections and nested switches, kept across launches.
@@ -946,6 +1004,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
         ).also {
+            it.onNavigate = ::animatePageChange
             groupsPane = it
             it.cardColor = groupCards.cardColor
         }
@@ -956,6 +1015,7 @@ class SettingsActivity : AppCompatActivity() {
     // A group's own page goes by the group's name.
     private fun applyGroupsTitle() {
         if (onGroupsPage()) binding.settingsTitle.text = groupsPane?.title ?: getString(R.string.drawer_groups)
+        updateBackCallback()
     }
 
     private fun pickPhoto(fromFiles: Boolean, onPicked: (android.net.Uri?) -> Unit) {
@@ -975,7 +1035,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.tabSettings.isSelected = currentTab == Tab.SETTINGS
         binding.tabStyle.isSelected = currentTab == Tab.STYLE
         val section = currentSection
-        backCallback.isEnabled = section != null || searchActive || (styleFromList && currentTab == Tab.STYLE)
+        updateBackCallback()
 
         applyHeader(section)
         showGroupsPane(onGroupsPage())
@@ -1090,8 +1150,10 @@ class SettingsActivity : AppCompatActivity() {
             icon = sectionIcon(s.title),
             subtitle = { sectionSubtitle(s.title) },
             onClick = {
-                currentSection = s
-                render()
+                animatePageChange {
+                    currentSection = s
+                    render()
+                }
             }
         )
 
@@ -1262,7 +1324,9 @@ class SettingsActivity : AppCompatActivity() {
         return "${entry.sectionLabel} · ${getString(reason, getString(hidden.setting))}"
     }
 
-    private fun setSearchActive(active: Boolean) {
+    private fun setSearchActive(active: Boolean) = animatePageChange(back = !active) { changeSearchActive(active) }
+
+    private fun changeSearchActive(active: Boolean) {
         if (searchActive == active) return
         searchActive = active
         val imm = getSystemService(InputMethodManager::class.java)
@@ -1313,6 +1377,7 @@ class SettingsActivity : AppCompatActivity() {
             groupsPane?.show(true, group.ifEmpty { null })
             drawerLanding = group.ifEmpty { null }
             cameFromDrawer = true
+            updateBackCallback()
             return
         }
         cameFromDrawer = false
@@ -1330,7 +1395,9 @@ class SettingsActivity : AppCompatActivity() {
             ?.scrollToPositionWithOffset(position, dp(72))
     }
 
-    private fun selectTab(tab: Tab) {
+    private fun selectTab(tab: Tab) = animatePageChange(back = tab == Tab.SETTINGS) { changeTab(tab) }
+
+    private fun changeTab(tab: Tab) {
         styleFromList = false
         if (tab == currentTab) return
         // A section's search lives in its toolbar, which the other tab
@@ -1354,7 +1421,11 @@ class SettingsActivity : AppCompatActivity() {
         adapter.notifyItemChanged(position, SHOW_ROW)
     }
 
-    private fun navigateTo(sectionTitleRes: Int, itemTitleRes: Int, flash: Boolean = true) {
+    private fun navigateTo(sectionTitleRes: Int, itemTitleRes: Int, flash: Boolean = true) = animatePageChange {
+        changeSection(sectionTitleRes, itemTitleRes, flash)
+    }
+
+    private fun changeSection(sectionTitleRes: Int, itemTitleRes: Int, flash: Boolean) {
         setSearchActive(false)
         if (flash) adapter.setHighlight(itemTitleRes)
         if (sectionTitleRes == styleSection.title) {
@@ -1722,7 +1793,7 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    // Folder icon appearance: shape + outline/window-color toggles, all
+    // Folder icon appearance: shape, outline, and window-color choices, all
     // edited against a live FolderIconDrawable preview of placeholder tiles.
     // Only OK commits the prefs.
     private fun showFolderIconEditor() {
@@ -1730,19 +1801,20 @@ class SettingsActivity : AppCompatActivity() {
         val prefs = viewModel.state.value.prefs
         var shapeName = prefs.folderIconShape
         var plateColor = prefs.folderPlateColor
-        dialogBinding.outlineCheck.isChecked = prefs.folderIconOutline
+        var outlineEnabled = prefs.folderIconOutline
+        var outlineColor = prefs.folderIconOutlineColor
+        val outlineLabels = listOf(
+            R.string.folder_outline_none, R.string.folder_outline_accent, R.string.folder_outline_light_gray
+        ).map { getString(it) }
+        fun outlineIndex() = if (!outlineEnabled) 0 else outlineColor.ordinal + 1
         dialogBinding.matchColorCheck.isChecked = prefs.folderMatchWindowColor
 
         // Placeholder members: colored tiles, so the preview needs no app icons.
-        val sampleIcons = listOf(0xFFEF5350, 0xFF42A5F5, 0xFF66BB6A, 0xFFFFCA28).map { color ->
-            android.graphics.drawable.GradientDrawable().apply {
-                setColor(color.toInt())
-                cornerRadius = 8f * resources.displayMetrics.density
-            }
-        }
+        val sampleIcons = folderPreviewIcons()
         val resolved = Styles.resolve(this, prefs).of(SurfaceId.FOLDER)
 
         fun refresh() {
+            dialogBinding.outlineValue.text = outlineLabels[outlineIndex()]
             dialogBinding.shapeValue.text = if (shapeName.isEmpty()) {
                 getString(R.string.folder_shape_match_icons)
             } else {
@@ -1763,8 +1835,8 @@ class SettingsActivity : AppCompatActivity() {
                     ),
                     shape = com.supernova.launcher.ui.FolderIconDrawable.plateShape(shapeName, prefs),
                     customSpec = CustomShapeSpec.decode(prefs.iconShapeCustom),
-                    outlineColor = if (dialogBinding.outlineCheck.isChecked) resolved.accent else 0,
-                    outlineWidthPx = 2f * resources.displayMetrics.density,
+                    outlineColor = if (outlineEnabled) outlineColor.color(resolved.accent) else 0,
+                    outlineWidthPx = outlineColor.widthDp * resources.displayMetrics.density,
                     prioritizeFirst = prefs.folderPrioritizeFirst,
                     glass = com.supernova.launcher.ui.FolderIconDrawable.glassFor(prefs),
                     shadow = prefs.iconShadow
@@ -1772,17 +1844,13 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
-        dialogBinding.shapeRow.setOnClickListener { row ->
-            // Opened over the row's value, at its end, in the dialog's window.
-            val value = dialogBinding.shapeValue
-            val valueX = IntArray(2).also(value::getLocationInWindow)[0] + value.width / 2f
+        dialogBinding.shapeRow.setOnClickListener {
             val shapes = IconShape.entries.filter { it != IconShape.SYSTEM }
             val names = listOf("") + shapes.map { it.name }
             val labels = listOf<CharSequence>(getString(R.string.folder_shape_match_icons)) +
                 shapes.map { getString(EnumLabels.of(it)) }
             val current = names.indexOf(shapeName).coerceAtLeast(0)
-            val extras = MenuExtras(inDialog = row to valueX)
-            showChoice(getString(R.string.folder_icon_shape), labels, current, extras) { which ->
+            showFolderIconChoice(dialogBinding.shapeValue, R.string.folder_icon_shape, labels, current) { which ->
                 shapeName = names[which]
                 refresh()
             }
@@ -1795,26 +1863,51 @@ class SettingsActivity : AppCompatActivity() {
             ColorSheet(this, palette, com.supernova.launcher.ui.FolderIconDrawable.DEFAULT_PLATE_COLOR)
                 .show(R.string.folder_plate_color, plateColor) { plateColor = it; refresh() }
         }
-        listOf(
-            dialogBinding.outlineRow to dialogBinding.outlineCheck,
-            dialogBinding.matchColorRow to dialogBinding.matchColorCheck
-        ).forEach { (row, box) ->
-            row.setOnClickListener { box.toggle() }
-            box.setOnCheckedChangeListener { _, _ -> refresh() }
+        dialogBinding.outlineRow.setOnClickListener {
+            showFolderIconChoice(
+                dialogBinding.outlineValue, R.string.folder_icon_outline, outlineLabels, outlineIndex()
+            ) { which ->
+                outlineEnabled = which != 0
+                if (outlineEnabled) outlineColor = FolderOutlineColor.entries[which - 1]
+                refresh()
+            }
         }
+        dialogBinding.matchColorRow.setOnClickListener { dialogBinding.matchColorCheck.toggle() }
+        dialogBinding.matchColorCheck.setOnCheckedChangeListener { _, _ -> refresh() }
         refresh()
 
         MaterialAlertDialogBuilder(this)
             .setTitle(R.string.folder_icon_appearance)
             .setView(dialogBinding.root)
             .setPositiveButton(R.string.ok) { _, _ ->
-                viewModel.set(Pref.folderIconShape, shapeName)
-                viewModel.set(Pref.folderIconOutline, dialogBinding.outlineCheck.isChecked)
-                viewModel.set(Pref.folderMatchWindowColor, dialogBinding.matchColorCheck.isChecked)
-                viewModel.set(Pref.folderPlateColor, plateColor)
+                viewModel.setAll(listOf(
+                    PrefWrite(Pref.folderIconShape, shapeName),
+                    PrefWrite(Pref.folderIconOutline, outlineEnabled),
+                    PrefWrite(Pref.folderIconOutlineColor, outlineColor),
+                    PrefWrite(Pref.folderMatchWindowColor, dialogBinding.matchColorCheck.isChecked),
+                    PrefWrite(Pref.folderPlateColor, plateColor)
+                ))
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    private fun folderPreviewIcons() = FOLDER_PREVIEW_COLORS.map { color ->
+        android.graphics.drawable.GradientDrawable().apply {
+            setColor(color.toInt())
+            cornerRadius = 8f * resources.displayMetrics.density
+        }
+    }
+
+    private fun showFolderIconChoice(
+        value: TextView,
+        title: Int,
+        labels: List<CharSequence>,
+        current: Int,
+        onPick: (Int) -> Unit
+    ) {
+        val valueX = IntArray(2).also(value::getLocationInWindow)[0] + value.width / 2f
+        showChoice(getString(title), labels, current, MenuExtras(inDialog = (value.parent as View) to valueX), onPick)
     }
 
     // A curated color by name, any other by hex, and the opacity when it
@@ -2587,6 +2680,10 @@ class SettingsActivity : AppCompatActivity() {
 
         // The folder icon dialog's live preview, on its 128dp card.
         private const val FOLDER_PREVIEW_DP = 80
+        private val FOLDER_PREVIEW_COLORS = listOf(
+            0xFFEF5350, 0xFF42A5F5, 0xFF66BB6A, 0xFFFFCA28, 0xFFAB47BC,
+            0xFF26C6DA, 0xFFFF7043, 0xFF5C6BC0, 0xFF9CCC65
+        )
 
 
         private const val STATE_SECTION = "settings_section"

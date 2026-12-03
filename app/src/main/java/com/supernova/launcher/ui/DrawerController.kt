@@ -13,6 +13,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import androidx.core.graphics.createBitmap
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
 import androidx.core.view.isGone
 import androidx.core.widget.doAfterTextChanged
@@ -179,6 +182,10 @@ class DrawerController(
     // field completes inline; an empty field brings the list back. Without
     // it the drawer falls back to filtering its own list.
     var externalSearch: SearchController.DrawerSearch? = null
+        set(value) {
+            field = value
+            value?.alignResultsToBottom(searchAtBottom && !searchRowLifted)
+        }
     private var searchingExternally = false
     private var tabsHiddenForSearch = false
     // searchBarConfig.drawer: field visibility and the global-on-tap reroute.
@@ -662,6 +669,7 @@ class DrawerController(
         }
         updatePrivateBar()
         updateWorkViews()
+        applyInsetPadding()
     }
 
     // Exactly one of the three lists shows: the results while searching,
@@ -692,10 +700,11 @@ class DrawerController(
 
     private fun applyInsetPadding() {
         val rowBelowList = searchAtBottom && !searchRowLifted
+        externalSearch?.alignResultsToBottom(rowBelowList)
         val keyboardInset = if (rowBelowList) keyboardHeight else 0
         // A row resting at the bottom takes the navigation bar's inset itself,
         // unless the keyboard, which covers that bar, is under it.
-        val rowOnNavBar = rowBelowList && keyboardInset == 0
+        val rowNavInset = if (rowBelowList) maxOf(0, barInsets.bottom - keyboardInset) else 0
         val listInset = if (rowBelowList) 0 else barInsets.bottom
         val liftedRow = if (searchRowLifted) context.dp(SEARCH_ROW_HEIGHT_DP) else 0
         // The drawer's own padding settings: the sides pull the columns in,
@@ -711,7 +720,9 @@ class DrawerController(
         // drops the keyboard never came and its last rows stayed under it
         // (#284). A field at the bottom already sits the sheet above it.
         val resultsInset = if (rowBelowList) listInset else maxOf(listInset, keyboardHeight)
-        binding.drawerSearchResults.setPadding(0, 0, 0, context.dp(18) + resultsInset)
+        val compactSearchGap = rowBelowList && searchingExternally
+        val resultsGap = if (compactSearchGap) SEARCH_RESULTS_BOTTOM_PAD_DP else 18
+        binding.drawerSearchResults.setPadding(0, 0, 0, context.dp(resultsGap) + resultsInset)
         // clipToPadding is false, so the list scrolls under the navigation bar
         // and comes to rest above it.
         binding.drawerRecycler.setPadding(sidePad, topPad, sidePad, context.dp(18) + listInset + bottomPad)
@@ -731,9 +742,9 @@ class DrawerController(
         // A 44dp field, on the line the old 52dp one was centred on.
         binding.drawerSearchRow.setPadding(
             context.dp(16),
+            context.dp(if (compactSearchGap) SEARCH_RESULTS_ROW_TOP_DP else 16),
             context.dp(16),
-            context.dp(16),
-            context.dp(10) + if (rowOnNavBar) barInsets.bottom else 0
+            context.dp(10) + rowNavInset
         )
         val tabsAtBottom = sheet.indexOfChild(binding.drawerTabs) == sheet.childCount - 1
         binding.drawerTabs.setPadding(0, 0, 0, if (tabsAtBottom) barInsets.bottom else 0)
@@ -801,10 +812,15 @@ class DrawerController(
     init {
         binding.drawerSearchField.background = searchPill
         binding.drawerRecycler.clipToPadding = false
+        // At the top, a downward pull belongs to the sheet. Android's
+        // stretch edge left by a fling consumes that first pull before
+        // nested scrolling can hand it to the sheet, requiring a second swipe.
+        binding.drawerRecycler.overScrollMode = View.OVER_SCROLL_NEVER
         // Park once laid out: the first layout measures the sheet (column
         // counts read its width), then it waits expanded-and-GONE for the
         // first open or pull.
         binding.drawerSheet.doOnLayout {
+            DrawerSettleSpeed.attach(it, behavior)
             if (!isVisible && !isPulling && binding.drawerSheet.visibility == View.VISIBLE) parkSheet()
         }
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.drawerSheet) { _, insets ->
@@ -873,15 +889,7 @@ class DrawerController(
         )
         attachTabSwipe()
         attachPullToSearch()
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.drawerSearchRow) { row, insets ->
-            val ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
-            imeVisible = ime > 0
-            if (ime != keyboardHeight) {
-                keyboardHeight = ime
-                applyInsetPadding()
-            }
-            insets
-        }
+        attachKeyboardInsets()
         // ime() insets only report from API 30 on, so a focused field stands
         // in for them below that (the lift is a no-op from 30 on).
         binding.drawerSearch.setOnFocusChangeListener { _, _ -> liftSearchRow() }
@@ -1253,6 +1261,21 @@ class DrawerController(
     // Where the pull started: 0, or the progress of a sheet caught closing.
     private var pullBase = 0f
 
+    // Material drag-dismiss moves the layout, while our home pull uses
+    // translation. A new press on the exposed home screen must be able to
+    // reverse that close too, without being swallowed by the visible-sheet
+    // gate. Hand it to our interruptible close at the same visual position.
+    fun onHomePress(y: Float) {
+        val sheet = binding.drawerSheet
+        if (transition != DrawerTransition.SLIDE_UP || !isVisible) return
+        if (behavior.state != BottomSheetBehavior.STATE_SETTLING || y >= sheet.y) return
+        val expandedTop = (binding.root.height - sheet.height).coerceAtLeast(0)
+        val open = (1f - (sheet.y - expandedTop) / sheetHeight()).coerceIn(0f, 1f)
+        ensureParkedExpanded()
+        setProgress(open)
+        slideOut(viewModel.state.value.prefs)
+    }
+
     fun beginPull() {
         if (isPulling) return
         if (transition != DrawerTransition.SLIDE_UP) {
@@ -1320,7 +1343,9 @@ class DrawerController(
         val nominal = Animations.duration(prefs, SwipeSettle.NOMINAL_MS)
         if (open) {
             val settle = SwipeSettle.of(sheet.translationY, -velocityY, nominal)
-            animateProgress(1f, settle.durationMs, settle) { focusOnOpen(prefs, forSearch = false) }
+            animateProgress(1f, (settle.durationMs * DrawerOpenCurve.DURATION_SCALE).toLong(), settle) {
+                focusOnOpen(prefs, forSearch = false)
+            }
             onOpenStateChanged?.invoke(true)
         } else {
             slideOut(prefs, settle = SwipeSettle.of(height - sheet.translationY, velocityY, nominal))
@@ -1335,6 +1360,14 @@ class DrawerController(
     }
 
     private fun ensureParkedExpanded() {
+        // Reset Material's layout offset before changing its state, so it
+        // has no distance left to animate. Otherwise its old settle can
+        // keep moving a drawer that a new home swipe is already opening.
+        val sheet = binding.drawerSheet
+        if (sheet.height > 0) {
+            val expandedTop = (binding.root.height - sheet.height).coerceAtLeast(0)
+            sheet.offsetTopAndBottom(expandedTop - sheet.top)
+        }
         if (behavior.state != BottomSheetBehavior.STATE_EXPANDED) {
             suppressExpandCallback = true
             behavior.state = BottomSheetBehavior.STATE_EXPANDED
@@ -1505,7 +1538,7 @@ class DrawerController(
             0f,
             when {
                 instant -> 0L
-                settle != null -> settle.durationMs
+                settle != null -> (settle.durationMs * DrawerOpenCurve.DURATION_SCALE).toLong()
                 else -> Animations.duration(prefs, SLIDE_MS)
             },
             settle ?: android.view.animation.AccelerateInterpolator()
@@ -1783,10 +1816,58 @@ class DrawerController(
         binding.drawerSearch.clearFocus()
         binding.root.context.getSystemService(InputMethodManager::class.java)
             ?.hideSoftInputFromWindow(binding.drawerSearch.windowToken, 0)
-        imeVisible = false
-        keyboardHeight = 0
-        applyInsetPadding()
+        // On API 30+ the IME animation owns the height until it finishes
+        // hiding. Clearing it here would snap the row down ahead of it.
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+            applyKeyboardHeight(0)
+        }
         liftSearchRow()
+    }
+
+    private fun applyKeyboardHeight(height: Int) {
+        imeVisible = height > 0
+        if (keyboardHeight == height) return
+        // A bottom-aligned list otherwise keeps its last row fixed while
+        // the keyboard shrinks its viewport, pushing Apps out above it.
+        // Anchor the first row before each opening frame is laid out.
+        // Closing can follow a user's scroll, which must keep its position.
+        if (height > keyboardHeight && searchingExternally) externalSearch?.showFirstResult()
+        keyboardHeight = height
+        applyInsetPadding()
+    }
+
+    private fun attachKeyboardInsets() {
+        val row = binding.drawerSearchRow
+        val animations = mutableSetOf<WindowInsetsAnimationCompat>()
+        var targetHeight = 0
+        ViewCompat.setOnApplyWindowInsetsListener(row) { _, insets ->
+            targetHeight = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            // Android sends the final insets between onPrepare and onStart.
+            // Keep the current position until the keyboard supplies its frames.
+            if (animations.isEmpty()) applyKeyboardHeight(targetHeight)
+            insets
+        }
+        ViewCompat.setWindowInsetsAnimationCallback(row,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) animations += animation
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat {
+                    if (animations.isNotEmpty()) {
+                        applyKeyboardHeight(insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+                    }
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if (animations.remove(animation) && animations.isEmpty()) applyKeyboardHeight(targetHeight)
+                }
+            }
+        )
     }
 
     fun focusSearch() {
@@ -2150,10 +2231,10 @@ class DrawerController(
             setFrequentRowVisible(prefs, false, list = !searching)
             return
         }
-        // The top row: the recently opened apps, labelled, one per grid
+        // The top row: the most launched apps in the last seven days, one per grid
         // column.
         val columns = columnCount(prefs)
-        val apps = viewModel.recentApps(columns)
+        val apps = viewModel.frequentApps(columns)
         if (apps.isEmpty()) {
             setFrequentRowVisible(prefs, false, list = true)
             return
@@ -2611,7 +2692,7 @@ class DrawerController(
         actionButtons.forEach { button ->
             lateinit var view: View
             view = SearchBarButtons.view(context, button, resolvedField.text) {
-                SearchBarButtons.run(view, button, viewModel.state.value.prefs)
+                SearchBarButtons.run(view, button, binding.drawerSearch.text?.toString().orEmpty())
             }
             view.tag = actionTag
             val size = (SearchBarButtons.BUTTON_DP * density).toInt()
@@ -3119,6 +3200,10 @@ class DrawerController(
         const val FIELD_END_DP = 16
         // The row at rest away from the navigation bar: 16 + the 48dp field + 10.
         const val SEARCH_ROW_HEIGHT_DP = 74
+        // 8dp section margin + 5dp list padding + 8dp row padding = 21dp,
+        // half the former 8 + 18 + 16 gap above a bottom search field.
+        const val SEARCH_RESULTS_BOTTOM_PAD_DP = 5
+        const val SEARCH_RESULTS_ROW_TOP_DP = 8
         // How far in from the list's top and bottom edges its rows fade.
         const val LIST_FADE_DP = 32
         const val FIELD_END_WITH_BUTTONS_DP = 4

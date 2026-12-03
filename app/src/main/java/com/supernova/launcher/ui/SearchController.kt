@@ -55,9 +55,6 @@ class SearchController(
     // Custom cards matched by name render as full cards; the activity builds
     // the binder so launches route (and hide the overlay) its way.
     private val cardBinder: CardViewBinder? = null,
-    // The drawer's column count, which the app tiles share so they line up
-    // with the drawer's grid in either orientation.
-    private val drawerColumns: (() -> Int)? = null,
     // The drawer's grid tile with Rows set (its row height, icon box and
     // fit), which the app tiles copy so their rows sit as close as the
     // drawer's; null keeps the tiles at their own height.
@@ -113,6 +110,7 @@ class SearchController(
         }
 
         var lastResults: List<SearchResult> = emptyList()
+        var lastQuery: String? = null
         var appliedStyle: List<Any?>? = null
         val orchestrator: SearchOrchestrator = buildOrchestrator(cards != null)
         val adapter: SearchResultsAdapter =
@@ -132,6 +130,10 @@ class SearchController(
         fun query(text: String)
 
         fun submit()
+
+        fun alignResultsToBottom(atBottom: Boolean)
+
+        fun showFirstResult()
     }
 
     fun attachDrawer(
@@ -152,6 +154,22 @@ class SearchController(
             override fun query(text: String) = onQueryChanged(surface, text)
 
             override fun submit() = onSearchAction(surface)
+
+            override fun showFirstResult() {
+                (results.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+                    ?.scrollToPositionWithOffset(0, 0)
+            }
+
+            override fun alignResultsToBottom(atBottom: Boolean) {
+                val layout = results.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager ?: return
+                if (layout.stackFromEnd == atBottom) return
+                // Leave unused space opposite the field, keeping the same
+                // top-to-bottom order within the results group.
+                layout.stackFromEnd = atBottom
+                if (surface.adapter.itemCount > 0) {
+                    layout.scrollToPositionWithOffset(0, 0)
+                }
+            }
         }
     }
 
@@ -299,9 +317,7 @@ class SearchController(
     private fun windowMode(): Boolean =
         viewModel.state.value.prefs.searchWindowMode == com.supernova.launcher.data.SearchWindowMode.WINDOW
 
-    // The window rotated or was resized. The tiles' columns follow the
-    // drawer's, which follow the width, and a query's rows were cut to the
-    // old count, so a surface showing results runs its query again.
+    // A resized window needs to reapply the tiles' fit and surface style.
     fun onWindowResized() {
         overlaySurface?.appliedStyle = null
         drawerSurface?.appliedStyle = null
@@ -458,6 +474,8 @@ class SearchController(
     }
 
     private fun onQueryChanged(surface: Surface, query: String) {
+        var scrollToMatches = surface.lastQuery != query.trim()
+        surface.lastQuery = query.trim()
         if (query.isBlank()) {
             surface.orchestrator.cancel()
             surface.lastResults = emptyList()
@@ -466,11 +484,20 @@ class SearchController(
         } else {
             styleSurface(surface)
             surface.orchestrator.search(query) { results ->
+                // Async providers can add whole sections to the results.
+                // Start at Apps, including when a short, bottom-aligned list
+                // grows beyond the viewport. Leave a user's scroll alone.
+                val layout = surface.results.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
+                val keepAtStart = scrollToMatches || !surface.results.canScrollVertically(-1)
                 surface.lastResults = results
                 surface.adapter.submitResults(
                     results, query.trim(), topHit(results, query.trim()),
                     viewModel.state.value.prefs.searchAppsOneRow
                 )
+                if (keepAtStart && surface.adapter.itemCount > 0) {
+                    layout?.scrollToPositionWithOffset(0, 0)
+                    scrollToMatches = false
+                }
                 showCompletion(surface, query, results)
             }
         }
@@ -481,12 +508,15 @@ class SearchController(
     // surface for cards (custom and the top hit), as in the feed.
     private fun styleSurface(surface: Surface) {
         val prefs = viewModel.state.value.prefs
-        val columns = gridColumns()
+        val columns = SEARCH_COLUMNS
         // Not in the key: the submit that follows every call rebinds the tiles.
         surface.adapter.tileLook = drawerTiles?.invoke()
         val key = listOf(
             prefs.styleConfig, prefs.paletteSource, prefs.paletteSeed, prefs.accentColor,
-            prefs.labelSize, prefs.labelColor, prefs.labelFont, prefs.labelConfig, columns
+            prefs.labelSize, prefs.labelColor, prefs.labelFont, prefs.labelConfig, columns,
+            prefs.iconShape, prefs.iconShapeCustom, prefs.iconGlass, prefs.iconShadow,
+            prefs.reshapeLegacy, prefs.iconNormalize, prefs.iconNormalization,
+            prefs.searchChips, prefs.searchWebProvider
         )
         if (key == surface.appliedStyle) return
         surface.appliedStyle = key
@@ -528,11 +558,11 @@ class SearchController(
         }
     }
 
-    // Top hit: once the query is a few letters and the best match
-    // starts with it, that app becomes a card carrying its own shortcuts.
+    // Top hit: once the query is a few letters and only one app matches,
+    // promote it if its name starts with the query, carrying its shortcuts.
     private fun topHit(results: List<SearchResult>, query: String): SearchResultsAdapter.TopHit? {
         if (query.length < TOP_HIT_MIN_CHARS) return null
-        val app = (results.firstOrNull { it is SearchResult.App } as? SearchResult.App)?.app ?: return null
+        val app = results.filterIsInstance<SearchResult.App>().singleOrNull()?.app ?: return null
         if (!app.label.startsWith(query, ignoreCase = true)) return null
         val catalog = viewModel.appCatalog()
         // Asked once per app while the window is open: each keystroke used
@@ -552,16 +582,6 @@ class SearchController(
                 }
         }
         return SearchResultsAdapter.TopHit(app, shortcuts)
-    }
-
-    // The app tiles follow the drawer's column setting; automatic means as
-    // many 72dp cells as fit.
-    private fun gridColumns(): Int {
-        drawerColumns?.let { return it().coerceAtLeast(1) }
-        val prefs = viewModel.state.value.prefs
-        if (prefs.drawerColumns > 0) return prefs.drawerColumns
-        val metrics = binding.root.resources.displayMetrics
-        return (metrics.widthPixels / (72 * metrics.density)).toInt().coerceIn(3, 8)
     }
 
     // Enter opens the first result, else falls through to a web search - the
@@ -653,7 +673,7 @@ class SearchController(
     // recently opened apps, then - under a hairline - the drawer's folders
     // and every app that isn't in one.
     private fun showZeroState() {
-        val frequent = viewModel.recentApps(gridColumns())
+        val frequent = viewModel.recentApps(SEARCH_COLUMNS)
         val shortcuts = SuggestedShortcuts.pills(viewModel)
         // Folder members live inside their folder, as in the drawer.
         // A folder inside another (#229) lives inside it too.
@@ -795,6 +815,7 @@ class SearchController(
 
 
     private companion object {
+        const val SEARCH_COLUMNS = 4
         const val OPAQUE = 255
         const val BAR_SHADOW_DP = 4f
         const val TOP_HIT_MIN_CHARS = 3

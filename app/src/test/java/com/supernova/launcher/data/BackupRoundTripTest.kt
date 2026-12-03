@@ -5,6 +5,7 @@ import com.supernova.launcher.search.WebProvider
 import com.supernova.launcher.ui.AnimationSpeed
 import com.supernova.launcher.ui.DrawerSort
 import com.supernova.launcher.ui.DrawerTabBar
+import com.supernova.launcher.ui.FolderOutlineColor
 import com.supernova.launcher.ui.FolderMode
 import com.supernova.launcher.ui.FolderScroll
 import com.supernova.launcher.ui.LabelFont
@@ -62,6 +63,7 @@ class BackupRoundTripTest {
         drawerTabBar = DrawerTabBar.BOTTOM,
         drawerFrequentRow = true,
         drawerSort = DrawerSort.RECENTLY_USED,
+        drawerFolderOrders = """{"#folder-id":["0/pkg/Main","folder/social"]}""",
         drawerSortButtons = true,
         drawerRememberPosition = true,
         drawerAutoClose = false,
@@ -72,6 +74,7 @@ class BackupRoundTripTest {
         folderScroll = FolderScroll.HORIZONTAL,
         folderIconShape = "CIRCLE",
         folderIconOutline = true,
+        folderIconOutlineColor = FolderOutlineColor.LIGHT_GRAY,
         folderMatchWindowColor = true,
         folderBadges = true,
         paletteSource = PaletteSourceMode.WALLPAPER,

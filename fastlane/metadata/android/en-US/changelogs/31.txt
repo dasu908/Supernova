@@ -1,0 +1,10 @@
+Smoother drawer and folder animations.
+
+- Search bar follows the keyboard as it opens and closes.
+- Improved fast swipe-up detection and reopening after a downward dismissal.
+- Drawer closes on the first downward swipe after scrolling to the top.
+- Drawer and folder animations are 25% faster.
+- Folder icons stay inside the card and collapse in sync with it.
+- Centered folder names and increased folder row spacing to 20dp.
+- Matched folder icon-to-name spacing to the app drawer.
+- Four apps per search row, with matching app and search provider icon sizes.

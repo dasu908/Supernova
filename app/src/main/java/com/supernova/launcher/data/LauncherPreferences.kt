@@ -31,6 +31,22 @@ class LauncherPreferences(private val context: Context) {
         context.supernovaStore.edit { target -> writes.forEach { it.into(target) } }
     }
 
+    suspend fun setDrawerFolderOrder(folderId: String, keys: List<String>) {
+        context.supernovaStore.edit { target ->
+            val key = androidx.datastore.preferences.core.stringPreferencesKey("drawer_folder_orders")
+            target[key] = DrawerFolderOrder.updated(target[key].orEmpty(), folderId, keys)
+            // As with other edits, a smart folder becomes the user's so a
+            // regeneration cannot discard the order they chose.
+            val groupsKey = androidx.datastore.preferences.core.stringSetPreferencesKey("drawer_groups")
+            target[groupsKey]?.let { groups ->
+                target[groupsKey] = groups.map { raw ->
+                    val group = DrawerGroup.decode(raw)
+                    if (group?.id == folderId && group.smart) group.copy(smart = false).encode() else raw
+                }.toSet()
+            }
+        }
+    }
+
     companion object {
         // Enough to put most of a phone's apps in Recently used order.
         private const val RECENT_LAUNCHES_MAX = 100
@@ -267,14 +283,22 @@ class LauncherPreferences(private val context: Context) {
             .map { it.substringBeforeLast('=') }
     }
 
+    val weeklyLaunchesFlow: Flow<Map<String, List<Long>>> = context.supernovaUsageStore.data.map { values ->
+        WeeklyLaunches.decode(values[UsageKeys.weeklyLaunches].orEmpty())
+    }
+
     suspend fun recordLaunch(key: String) {
         context.supernovaUsageStore.edit { prefs ->
+            val now = System.currentTimeMillis()
+            prefs[UsageKeys.weeklyLaunches] = WeeklyLaunches.record(
+                prefs[UsageKeys.weeklyLaunches].orEmpty(), key, now
+            )
             val current = prefs[UsageKeys.launchCounts].orEmpty()
             val existing = current.firstOrNull { it.substringBeforeLast('=') == key }
             val count = existing?.substringAfterLast('=')?.toIntOrNull() ?: 0
             prefs[UsageKeys.launchCounts] = (current - setOfNotNull(existing)) + "$key=${count + 1}"
             val recents = prefs[UsageKeys.recentLaunches].orEmpty()
-                .filterNot { it.substringBeforeLast('=') == key } + "$key=${System.currentTimeMillis()}"
+                .filterNot { it.substringBeforeLast('=') == key } + "$key=$now"
             prefs[UsageKeys.recentLaunches] = recents
                 .sortedByDescending { it.substringAfterLast('=').toLongOrNull() ?: 0L }
                 .take(RECENT_LAUNCHES_MAX)

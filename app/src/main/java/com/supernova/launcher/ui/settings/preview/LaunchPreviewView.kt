@@ -9,8 +9,8 @@ import android.view.animation.Animation
 import android.view.animation.AnimationUtils
 import android.view.animation.Transformation
 import android.widget.FrameLayout
-import com.supernova.launcher.R
 import com.supernova.launcher.ui.LaunchAnimation
+import com.supernova.launcher.ui.LaunchTransitions
 import kotlin.math.sin
 
 // The App animation picker's preview (#260): a mini home page whose icon
@@ -19,8 +19,8 @@ import kotlin.math.sin
 // its own (Slide up, Blink, Slide left) play from the same anim resources;
 // the ones the system builds from the icon (Reveal, Zoom) and the
 // launcher's own (Circle, Adaptive icon) are drawn to their curves
-// (LaunchStage). It shows what each style asks for: a phone's own system
-// may play its own open animation instead (One UI does for most).
+// (LaunchStage). App-window motion is illustrative: Android may replace
+// the requested transition. The picker explains that limitation.
 // Built in code with its icons, never from a layout.
 @android.annotation.SuppressLint("ViewConstructor")
 class LaunchPreviewView(
@@ -28,7 +28,8 @@ class LaunchPreviewView(
     icons: List<Drawable>,
     columns: Int,
     // The tapped app's colour: Circle's fill and the mini app's bar.
-    appColor: Int
+    appColor: Int,
+    private val speed: Float = 1f
 ) : FrameLayout(context) {
 
     private val home = MotionPreviewParts.page(context, icons, columns)
@@ -52,14 +53,10 @@ class LaunchPreviewView(
 
     fun show(style: LaunchAnimation) {
         this.style = style
-        val (enterRes, exitRes) = when (style) {
-            LaunchAnimation.SLIDE_UP -> R.anim.launch_slide_up_enter to R.anim.launch_slide_up_exit
-            LaunchAnimation.BLINK -> R.anim.launch_blink_enter to R.anim.launch_blink_exit
-            LaunchAnimation.SLIDE_LEFT -> R.anim.launch_slide_left_enter to R.anim.launch_slide_left_exit
-            else -> 0 to 0
-        }
-        enter = enterRes.takeIf { it != 0 }?.let { AnimationUtils.loadAnimation(context, it) }
-        exit = exitRes.takeIf { it != 0 }?.let { AnimationUtils.loadAnimation(context, it) }
+        // Circle's resource fade follows its launcher-owned fill in LaunchStage.
+        val resources = if (style == LaunchAnimation.CIRCLE) null else LaunchTransitions.resources(style)
+        enter = resources?.let { AnimationUtils.loadAnimation(context, it.enter) }
+        exit = resources?.let { AnimationUtils.loadAnimation(context, it.exit) }
         sizeAnimations()
         replay()
     }
@@ -129,7 +126,7 @@ class LaunchPreviewView(
             t < CLOSE_AT -> open(t - OPEN_AT, icon)
             t < CLOSE_AT + CLOSE_MS -> {
                 // Back home: the app fades off a home page at rest.
-                stage.open(style, OPEN_MS, icon)
+                stage.open(style, OPEN_MS, icon, speed)
                 stage.closing(1f - (t - CLOSE_AT) / CLOSE_MS.toFloat())
             }
             else -> Unit
@@ -142,7 +139,7 @@ class LaunchPreviewView(
             stage.window.visibility = VISIBLE
             openElapsed = o
         } else {
-            stage.open(style, o, icon)
+            stage.open(style, o, icon, speed)
         }
     }
 

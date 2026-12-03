@@ -28,6 +28,16 @@
         android:layout_marginBottom="@dimen/space_sm"
         android:contentDescription="@string/a11y_preview" />
 
+    <TextView
+        android:id="@+id/motionNote"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="@dimen/space_lg"
+        android:paddingBottom="@dimen/space_sm"
+        android:textColor="@color/textSecondary"
+        android:textSize="@dimen/text_body"
+        android:visibility="gone" />
+
     <androidx.core.widget.NestedScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content">

@@ -14,9 +14,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -55,7 +53,7 @@ class LaunchPrelude(private val root: ViewGroup) {
         launched = false
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
-            interpolator = DecelerateInterpolator()
+            interpolator = LaunchMotion.circleCurve
             addUpdateListener { drawable.progress = it.animatedValue as Float }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
@@ -108,14 +106,9 @@ class LaunchPrelude(private val root: ViewGroup) {
         launched = false
         val bounds = Rect()
         fun place(ms: Float) {
-            val scale = 1f + (lift.endScale - 1f) * EXAGGERATED_EASE.getInterpolation(lift.scaleProgress(ms))
-            val centerX = iconRect.centerX() + lift.dx * AGGRESSIVE_EASE.getInterpolation(lift.xProgress(ms))
-            val centerY = iconRect.centerY() + lift.dy * AGGRESSIVE_EASE.getInterpolation(lift.yProgress(ms))
-            val halfWidth = iconRect.width() * scale / 2f
-            val halfHeight = iconRect.height() * scale / 2f
+            val frame = LaunchMotion.liftBounds(lift, iconRect, ms)
             bounds.set(
-                (centerX - halfWidth).roundToInt(), (centerY - halfHeight).roundToInt(),
-                (centerX + halfWidth).roundToInt(), (centerY + halfHeight).roundToInt()
+                frame.left.roundToInt(), frame.top.roundToInt(), frame.right.roundToInt(), frame.bottom.roundToInt()
             )
             drawable.bounds = bounds
             drawable.alpha = (lift.alpha(ms) * 255).roundToInt()
@@ -208,15 +201,6 @@ class LaunchPrelude(private val root: ViewGroup) {
         // How long the filled circle may outstay a launch that never stops
         // the launcher.
         const val COVER_HOLD_MS = 1000L
-        // Launcher3's AGGRESSIVE_EASE and EXAGGERATED_EASE.
-        val AGGRESSIVE_EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
-        val EXAGGERATED_EASE = PathInterpolator(
-            android.graphics.Path().apply {
-                moveTo(0f, 0f)
-                cubicTo(0.05f, 0f, 0.133333f, 0.08f, 0.166666f, 0.4f)
-                cubicTo(0.225f, 0.94f, 0.5f, 1f, 1f, 1f)
-            }
-        )
     }
 }
 

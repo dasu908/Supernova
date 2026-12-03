@@ -43,21 +43,18 @@ class FrequentAppsRowView @JvmOverloads constructor(
         onTap: (View, LaunchableApp) -> Unit
     ) = bind(apps.map { app -> Entry(app.label, iconFor(app)) { view -> onTap(view, app) } })
 
-    // iconSizeDp lets the "Search with" marks sit smaller than app icons, so a
-    // row of providers never reads as a row of apps.
+    // Callers can supply an icon size when the surrounding surface needs it.
     fun bind(entries: List<Entry>, iconSizeDp: Int = APP_ICON_DP) {
         removeAllViews()
         val iconSize = dp(iconSizeDp)
         val cellPadding = dp(8)
         entries.take(MAX_ITEMS).forEach { entry ->
-            val cell = ImageView(context).apply {
+            val cell = IconTileLayout(context).apply {
+                gravity = android.view.Gravity.CENTER
                 setPadding(cellPadding, cellPadding, cellPadding, cellPadding)
+                clipChildren = false
+                clipToPadding = false
                 contentDescription = entry.label
-                foreground = context.getDrawable(R.drawable.ripple_icon)
-                val icon = entry.icon
-                setImageDrawable(
-                    icon?.constantState?.newDrawable(resources)?.mutate() ?: icon
-                )
                 setOnClickListener { entry.onTap(it) }
                 entry.onLongPress?.let { onLongPress ->
                     setOnLongClickListener {
@@ -66,6 +63,12 @@ class FrequentAppsRowView @JvmOverloads constructor(
                     }
                 }
             }
+            cell.addView(ImageView(context).apply {
+                id = R.id.appIcon
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                val icon = entry.icon
+                setImageDrawable(icon?.constantState?.newDrawable(resources)?.mutate() ?: icon)
+            }, LayoutParams(iconSize, iconSize))
             addView(cell, LayoutParams(0, iconSize + cellPadding * 2, 1f))
         }
     }
@@ -93,7 +96,7 @@ class FrequentAppsRowView @JvmOverloads constructor(
         val iconSize = look?.iconSizePx ?: dp(if (gridAligned) APP_ICON_DP else LABELED_ICON_DP)
         val shown = entries.take(if (gridAligned) columns else MAX_LABELED)
         shown.forEach { entry ->
-            val cell = LinearLayout(context).apply {
+            val cell = IconTileLayout(context).apply {
                 orientation = VERTICAL
                 gravity = android.view.Gravity.CENTER_HORIZONTAL
                 setPadding(dp(4), dp(6), dp(4), dp(6))
@@ -103,7 +106,6 @@ class FrequentAppsRowView @JvmOverloads constructor(
                 clipChildren = false
                 clipToPadding = false
                 contentDescription = entry.label
-                foreground = context.getDrawable(R.drawable.ripple_icon)
                 setOnClickListener { entry.onTap(it) }
                 entry.onLongPress?.let { onLongPress ->
                     setOnLongClickListener {

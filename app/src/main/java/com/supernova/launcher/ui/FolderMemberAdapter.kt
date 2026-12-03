@@ -12,7 +12,9 @@ import com.supernova.launcher.data.AppCatalog
 import com.supernova.launcher.data.LaunchableApp
 import com.supernova.launcher.data.LauncherItem
 import com.supernova.launcher.data.LauncherPrefs
+import com.supernova.launcher.data.IconThread
 import com.supernova.launcher.databinding.ItemIconBinding
+import kotlin.math.roundToInt
 
 class FolderMemberAdapter(
     private val appCatalog: AppCatalog,
@@ -79,6 +81,16 @@ class FolderMemberAdapter(
         binding.root.layoutParams = binding.root.layoutParams.apply {
             width = if (cellWidthPx > 0) cellWidthPx else ViewGroup.LayoutParams.MATCH_PARENT
         }
+        // Give folder rows a little more breathing room than the shared
+        // workspace tile. Both grid modes measure this padding as part of
+        // the cell, so horizontal pages still fit whole rows.
+        val rowPadding = parent.resources.getDimensionPixelSize(
+            com.supernova.launcher.R.dimen.folder_member_padding_vertical
+        )
+        binding.root.setPadding(binding.root.paddingLeft, rowPadding, binding.root.paddingRight, rowPadding)
+        binding.label.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+            topMargin = (DrawerTileFit.LABEL_GAP_DP * parent.resources.displayMetrics.density).roundToInt()
+        }
         // The grid stretches every tile in a row to the tallest one, and
         // item_icon centres its content: a one-line label's icon sat lower
         // than a two-line neighbour's (#346). Icons share the row's top and
@@ -96,6 +108,7 @@ class FolderMemberAdapter(
     inner class MemberViewHolder(private val binding: ItemIconBinding) : RecyclerView.ViewHolder(binding.root) {
         // The box item_icon declares, before a bind has sized it.
         private val baseIconPx = binding.icon.layoutParams.width
+        private var iconGeneration = 0
 
         // Only clears a recycled tile's touch listener; the swipe listener
         // attachSwipe sets leaves clicks to the click listener.
@@ -123,11 +136,7 @@ class FolderMemberAdapter(
             val app = item.packageName?.let { pkg ->
                 item.className?.let { cls -> LaunchableApp(pkg, cls, item.label, item.userSerial) }
             }
-            binding.icon.setImageDrawable(
-                (shortcutIcon(item) ?: app?.let { appCatalog.iconFor(it, item.appEdit) })
-                    ?.let { decorateIcon(it, item) }
-                    ?: binding.root.context.getDrawable(com.supernova.launcher.R.drawable.ic_folder)
-            )
+            bindIcon(item, app)
             binding.icon.foreground = swipeMark(item)
             binding.root.setOnClickListener { onClick(item) }
             binding.root.setOnLongClickListener {
@@ -137,6 +146,31 @@ class FolderMemberAdapter(
             // A recycled tile drops the last member's swipe first.
             binding.root.setOnTouchListener(null)
             attachSwipe?.invoke(binding.root, item)
+        }
+
+        // Folder opening must not render a cache miss on the UI thread.
+        // The holder's generation also rejects a late result after recycling
+        // or rebinding the same member with a different icon override.
+        private fun bindIcon(item: LauncherItem, app: LaunchableApp?) {
+            val generation = ++iconGeneration
+            val shortcut = shortcutIcon(item)
+            val cached = shortcut ?: app?.let { appCatalog.cachedIcon(it, item.appEdit) }
+            fun display(icon: Drawable?) {
+                binding.icon.setImageDrawable(
+                    icon?.let { decorateIcon(it, item) }
+                        ?: androidx.appcompat.content.res.AppCompatResources.getDrawable(
+                            binding.root.context, com.supernova.launcher.R.drawable.ic_folder
+                        )
+                )
+            }
+            display(cached)
+            if (cached == null && app != null) {
+                IconThread.renderAll(appCatalog, listOf(app to item.appEdit)) {
+                    if (iconGeneration == generation && bindingAdapterPosition != RecyclerView.NO_POSITION) {
+                        display(appCatalog.cachedIcon(app, item.appEdit))
+                    }
+                }
+            }
         }
 
         // The same mark a home icon with a swipe shows, in the folder's

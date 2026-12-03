@@ -41,6 +41,7 @@ import com.supernova.launcher.data.Pref
 import com.supernova.launcher.data.PrefSpec
 import com.supernova.launcher.data.PrivateSpace
 import com.supernova.launcher.data.TabFolders
+import com.supernova.launcher.data.WeeklyLaunches
 import com.supernova.launcher.data.WorkspaceGeometry
 import com.supernova.launcher.data.imports.BackupFiles
 import com.supernova.launcher.data.imports.LayoutConverter
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -91,8 +93,9 @@ class LauncherViewModel(
     // Launch counts for most-used sort; device-local, collected eagerly.
     private var launchCounts: Map<String, Int> = emptyMap()
     private var recentLaunches: List<String> = emptyList()
-    // Bumped whenever either of those moves. Launches stay out of state (each
-    // would re-render every screen), so the rows that list them - the
+    private var weeklyLaunches: Map<String, List<Long>> = emptyMap()
+    // Bumped whenever usage changes or a weekly launch expires. Launches stay
+    // out of state (each would re-render every screen), so the rows that list them - the
     // drawer's frequent row, the feed's - watch this to catch up while open.
     private val launches = MutableStateFlow(0)
     val launchGeneration: StateFlow<Int> = launches
@@ -186,6 +189,9 @@ class LauncherViewModel(
     private var prefsApplied = false
     private var overridesApplied = false
     private val configApplied = CompletableDeferred<Unit>()
+    // Startup can reach the cache on a background thread before this
+    // constructor returns, so initialize its delegate before launching work.
+    private val appListCache by lazy { com.supernova.launcher.data.AppListCache(getApplication()) }
     // Held so onCleared can remove exactly this view model's listener from
     // the shared catalog.
     private val appChangeListener: (AppChange) -> Unit
@@ -296,6 +302,17 @@ class LauncherViewModel(
             preferences.launchCountsFlow.distinctUntilChanged().collect {
                 launchCounts = it
                 launches.value += 1
+            }
+        }
+        viewModelScope.launch {
+            preferences.weeklyLaunchesFlow.distinctUntilChanged().collectLatest { history ->
+                weeklyLaunches = history
+                do {
+                    launches.value += 1
+                    val now = System.currentTimeMillis()
+                    val expiry = WeeklyLaunches.nextExpiry(history, now) ?: break
+                    delay((expiry - System.currentTimeMillis()).coerceAtLeast(1L))
+                } while (true)
             }
         }
         viewModelScope.launch {
@@ -463,8 +480,6 @@ class LauncherViewModel(
         pruneUninstalled(apps)
         catalog.warmIcons(apps)
     }
-
-    private val appListCache by lazy { com.supernova.launcher.data.AppListCache(getApplication()) }
 
     // Catching up on uninstalls the launcher missed (its process was gone
     // when the app went): an item whose app is no longer installed goes, as
@@ -1099,6 +1114,12 @@ class LauncherViewModel(
     // ship several entries and users hide them individually.
     fun hiddenKey(app: LaunchableApp): String = "${app.userSerial}/${app.packageName}/${app.className}"
 
+    private fun drawerFolderOrder(folderId: String): List<String>? =
+        com.supernova.launcher.data.DrawerFolderOrder.read(state.value.prefs.drawerFolderOrders, folderId)
+
+    fun reorderDrawerFolder(folderId: String, keys: List<String>) =
+        persist { preferences.setDrawerFolderOrder(folderId, keys) }
+
     // Every list but the private space's own tab and search leaves its apps
     // out: they can't go home, into folders or onto gestures, which would
     // still show or open them once the space is locked.
@@ -1261,10 +1282,15 @@ class LauncherViewModel(
 
     private fun usage(): AppUsage = AppUsage(launchCounts, recentLaunches, ::hiddenKey)
 
-    // The apps opened most recently (search's row of them, and the drawer's
-    // top row). Until there is any recency to go on, the most-launched stand
-    // in.
+    // Search keeps its recently opened apps, falling back to lifetime counts.
     fun recentApps(limit: Int): List<LaunchableApp> = DrawerOrder.recentRow(visibleApps(), usage(), limit)
+
+    // Recount at read time too, so reopening the drawer always ages out old launches.
+    fun frequentApps(limit: Int): List<LaunchableApp> = DrawerOrder.mostUsedRow(
+        visibleApps(),
+        AppUsage(WeeklyLaunches.counts(weeklyLaunches, System.currentTimeMillis()), emptyList(), ::hiddenKey),
+        limit
+    )
 
     fun noteLaunch(app: LaunchableApp) = persist { preferences.recordLaunch(hiddenKey(app)) }
 
@@ -1341,7 +1367,17 @@ class LauncherViewModel(
     // drawer puts folders first or isn't sorted by name.
     fun drawerFolderContents(group: DrawerGroup, apps: List<LaunchableApp>): List<GroupPick> {
         val folders = drawerFolderFolders(group).map(GroupPick::Folder)
-        if (folders.isEmpty()) return apps.map(GroupPick::App)
+        val items = folders + apps.map(GroupPick::App)
+        val saved = drawerFolderOrder(group.id)
+        if (saved != null) {
+            val alphabetical = LabelOrder.sorted(items) { it.label }
+            return com.supernova.launcher.data.DrawerFolderOrder.apply(alphabetical, saved) { pick ->
+                when (pick) {
+                    is GroupPick.App -> hiddenKey(pick.app)
+                    is GroupPick.Folder -> "folder/${pick.group.id}"
+                }
+            }
+        }
         val prefs = state.value.prefs
         val byName = prefs.drawerSort == DrawerSort.ALPHA || prefs.drawerSort == DrawerSort.ALPHA_REVERSE
         return if (byName && !prefs.drawerFoldersFirst) {

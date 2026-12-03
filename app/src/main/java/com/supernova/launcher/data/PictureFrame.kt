@@ -131,7 +131,7 @@ internal object PictureFrame {
 
     // How far a round picture filling the icon must be enlarged to cover a
     // mask drawn into these pixels: its farthest solid pixel's distance from
-    // the centre, in radii (1 for a circle, about 1.19 for a squircle).
+    // the centre, in radii (1 for a circle, about 1.09 for a squircle).
     fun reach(mask: IntArray, size: Int): Float {
         // Pixel centres sit on whole numbers, the mask's between them.
         val centre = (size - 1) / 2f

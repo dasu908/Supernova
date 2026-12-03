@@ -73,7 +73,7 @@ class AppDrawerAdapter(
     }
 
     // The list's first, full-width item while it is not filtering: a view
-    // the drawer owns (the recently-opened row and its hairline), so it
+    // the drawer owns (the most-used row and its hairline), so it
     // scrolls away with the apps instead of sitting fixed above them.
     private object HeaderItem
 

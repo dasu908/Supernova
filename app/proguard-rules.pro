@@ -11,3 +11,12 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.supernova.launcher.**$$serializer { *; }
+
+# DrawerSettleSpeed changes only the bundled sheet scroller's duration.
+-keepclassmembers class com.google.android.material.bottomsheet.BottomSheetBehavior {
+    androidx.customview.widget.ViewDragHelper viewDragHelper;
+}
+-keepclassmembers class androidx.customview.widget.ViewDragHelper {
+    android.widget.OverScroller mScroller;
+    android.view.animation.Interpolator mInterpolator;
+}

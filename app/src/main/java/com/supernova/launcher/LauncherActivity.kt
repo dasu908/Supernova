@@ -91,6 +91,8 @@ import com.supernova.launcher.ui.Animations
 import com.supernova.launcher.ui.AppEditSheet
 import com.supernova.launcher.ui.DesktopPreviewsOverlay
 import com.supernova.launcher.ui.LaunchAnimation
+import com.supernova.launcher.ui.LaunchMotion
+import com.supernova.launcher.ui.LaunchTransitions
 import com.supernova.launcher.ui.PopupExtraRow
 import com.supernova.launcher.ui.PopupRows
 import com.supernova.launcher.ui.HomeOrientation
@@ -160,6 +162,7 @@ class LauncherActivity :
     private var drawerPullActive = false
     private var drawerPullDownX = 0f
     private var drawerPullDownY = 0f
+    private var drawerPullLastY = 0f
     private var drawerPullVelocity: android.view.VelocityTracker? = null
     // A drawer left open behind a launched app because drawerAutoClose is off.
     // Screen-off resets the home screen, but honours that pref: locking the
@@ -1082,6 +1085,7 @@ class LauncherActivity :
         // An active drawer pull owns the stream until the finger lifts; it
         // runs before the visibility gate below, which the pull itself trips.
         if (drawerPullActive) return continueDrawerPull(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ::drawer.isInitialized) drawer.onHomePress(ev.y)
         // Edit mode offers Resize too: a drag on that frame's edge is the frame's,
         // unless the press is on what edit mode puts over the page.
         val framedInEditMode = ::editMode.isInitialized && editMode.isOpen && !editMode.pressOnChrome(ev)
@@ -1136,7 +1140,7 @@ class LauncherActivity :
         }
         // Swipe-up bound to the drawer: once the drag reads as a swipe-up the
         // sheet comes in under the finger instead of on the lift.
-        if (trackDrawerPull(ev)) {
+        if (routeDrawerPull(ev)) {
             val cancel = MotionEvent.obtain(ev)
             cancel.action = MotionEvent.ACTION_CANCEL
             super.dispatchTouchEvent(cancel)
@@ -1156,14 +1160,34 @@ class LauncherActivity :
 
     // The drawer pull's stream, from the move that started it to the lift.
     private fun continueDrawerPull(ev: MotionEvent): Boolean {
-        drawerPullVelocity?.addMovement(ev)
+        trackDrawerPullVelocity(ev)
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> drawer.pullTo(drawerPullDownY - ev.y)
-            MotionEvent.ACTION_UP -> finishDrawerPull(cancelled = false)
+            MotionEvent.ACTION_UP -> {
+                drawer.pullTo(drawerPullDownY - ev.y)
+                finishDrawerPull(cancelled = false)
+            }
             MotionEvent.ACTION_CANCEL -> finishDrawerPull(cancelled = true)
             else -> Unit
         }
         return true
+    }
+
+    private fun trackDrawerPullVelocity(ev: MotionEvent) {
+        // VelocityTracker ignores UP coordinates. A quick flick can cover
+        // most of its distance in that last sample, so include it as a move
+        // before asking for the release speed. A repeated position stays an
+        // UP: inventing a stationary move there can reverse the estimated
+        // velocity. UP also lets the tracker detect a pause before release.
+        if (ev.actionMasked == MotionEvent.ACTION_UP && ev.y != drawerPullLastY) {
+            val move = MotionEvent.obtain(ev)
+            move.action = MotionEvent.ACTION_MOVE
+            drawerPullVelocity?.addMovement(move)
+            move.recycle()
+        } else {
+            drawerPullVelocity?.addMovement(ev)
+        }
+        drawerPullLastY = ev.y
     }
 
     // A home swipe ran mid-stream: the views under the finger are cancelled
@@ -1212,6 +1236,19 @@ class LauncherActivity :
     // Arms on a down that could become a swipe-up while the drawer is the
     // swipe-up binding; returns true at the moment the drag qualifies, when
     // the caller cancels the views underneath and the pull takes the stream.
+    private fun routeDrawerPull(ev: MotionEvent): Boolean {
+        try {
+            return trackDrawerPull(ev)
+        } finally {
+            // Rejected releases (including a double-tap's) also end tracking.
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                drawerPullArmed = false
+                drawerPullVelocity?.recycle()
+                drawerPullVelocity = null
+            }
+        }
+    }
+
     private fun trackDrawerPull(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1219,13 +1256,17 @@ class LauncherActivity :
                 if (drawerPullArmed) {
                     drawerPullDownX = ev.x
                     drawerPullDownY = ev.y
+                    drawerPullLastY = ev.y
                     drawerPullVelocity?.recycle()
                     drawerPullVelocity = android.view.VelocityTracker.obtain().also { it.addMovement(ev) }
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> drawerPullArmed = false
-            MotionEvent.ACTION_MOVE -> if (drawerPullArmed) {
-                drawerPullVelocity?.addMovement(ev)
+            // A flick can finish between frames, with no qualifying MOVE.
+            // Give its release the same direction/slop checks and ownership
+            // rules, then settle it immediately using its release velocity.
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (drawerPullArmed) {
+                trackDrawerPullVelocity(ev)
                 val dx = ev.x - drawerPullDownX
                 val dy = ev.y - drawerPullDownY
                 val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
@@ -1265,16 +1306,12 @@ class LauncherActivity :
                             }
                         )
                     }
+                    if (ev.actionMasked == MotionEvent.ACTION_UP) finishDrawerPull(cancelled = false)
                     return true
                 }
                 if (dy > slop || (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > -dy)) {
                     drawerPullArmed = false
                 }
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                drawerPullArmed = false
-                drawerPullVelocity?.recycle()
-                drawerPullVelocity = null
             }
             else -> Unit
         }
@@ -1600,7 +1637,6 @@ class LauncherActivity :
             },
             // A card launch from search hides the overlay, as every result does.
             cardBinder = cards.binder(afterLaunch = { search.hide() }),
-            drawerColumns = { drawer.columns() },
             drawerTiles = { drawer.tileLook() },
             onShown = ::holdHomeUnderSearch,
             // A widget card it showed took the feed card's widget view.
@@ -1647,7 +1683,6 @@ class LauncherActivity :
         // the drawer's keyboard setting. The bar's search chip and the
         // gestures still reach the global overlay.
         binding.desktopSearchBar.onTap = { openDrawer(forSearch = true) }
-        binding.desktopSearchBar.prefs = { viewModel.state.value.prefs }
         binding.desktopSearchBar.onLongPress = { anchor -> showSearchBarMenu(anchor) }
     }
 
@@ -2981,70 +3016,51 @@ class LauncherActivity :
         // With animations off: no transition at all.
         val none = if (Animations.enabled(prefs)) null else
             android.app.ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle()
-        // From the icon, as Launcher3's opens, rather than the whole item: a
-        // desktop icon spans its cell, label and all.
-        val anchor = item?.findViewById<View>(R.id.icon) ?: item?.findViewById<View>(R.id.appIcon) ?: item
-        if (anchor == null || anchor.width == 0 || anchor.height == 0) {
-            launch(null, none)
-            return
-        }
-        val bounds = anchor.screenRect()
+        // Use the icon rather than its labeled cell. A gesture or keyboard
+        // launch still gets the chosen style, with the root center as origin.
+        val anchor = (item?.findViewById<View>(R.id.icon) ?: item?.findViewById<View>(R.id.appIcon) ?: item)
+            ?.takeIf { it.width > 0 && it.height > 0 }
+        val bounds = anchor?.screenRect()
         if (none != null) {
             launch(bounds, none)
             return
         }
         val style = prefs.launchAnimation
-        val snapshot = if (style == LaunchAnimation.CIRCLE || style == LaunchAnimation.ADAPTIVE_ICON) {
+        val source = anchor ?: binding.root
+        val origin = if (anchor == null) LaunchTransitions.centerOrigin(source)
+            else Rect(0, 0, anchor.width, anchor.height)
+        val options = LaunchTransitions.options(style, source, origin)
+        val needsIcon = style == LaunchAnimation.CIRCLE || style == LaunchAnimation.ADAPTIVE_ICON
+        val snapshot = if (anchor != null && needsIcon) {
             runLogged("draw launch icon") { anchor.drawToBitmap() }.getOrNull()
         } else {
             null
         }
-        if (snapshot == null) {
-            launch(bounds, runLogged("build launch options") { launchOptions(style, anchor) }.getOrNull())
-            return
-        }
         val root = IntArray(2).also { binding.root.getLocationOnScreen(it) }
-        val rect = android.graphics.RectF(bounds).apply { offset(-root[0].toFloat(), -root[1].toFloat()) }
+        val rect = if (bounds == null) android.graphics.RectF(origin) else
+            android.graphics.RectF(bounds).apply { offset(-root[0].toFloat(), -root[1].toFloat()) }
         if (style == LaunchAnimation.CIRCLE) {
-            val color = viewModel.appCatalog().dominantColorOf(snapshot) ?: android.graphics.Color.WHITE
-            launchPrelude.circle(rect.centerX(), rect.centerY(), color, Animations.duration(prefs, CIRCLE_FILL_MS)) {
-                if (!launch(bounds, launchOptions(style, anchor))) launchPrelude.clear()
+            val color = snapshot?.let { viewModel.appCatalog().dominantColorOf(it) } ?: getColor(R.color.surface)
+            launchPrelude.circle(
+                rect.centerX(), rect.centerY(), color,
+                Animations.duration(prefs, LaunchMotion.CIRCLE_MS)
+            ) {
+                if (!launch(bounds, options)) launchPrelude.clear()
             }
-        } else {
-            // The press ripple would stay behind as a gray tile where the
-            // lifted icon was.
+        } else if (style == LaunchAnimation.ADAPTIVE_ICON && snapshot != null && anchor != null) {
             item?.let {
                 it.isPressed = false
                 it.jumpDrawablesToCurrentState()
             }
-            // The tapped item's height stands in for Launcher3's cell height.
             val cellHeight = (item ?: anchor).height.toFloat()
             launchPrelude.liftIcon(anchor, rect, snapshot, cellHeight, Animations.factor(prefs)) { from ->
-                val scaleUp = android.app.ActivityOptions.makeScaleUpAnimation(
-                    binding.root, from.left, from.top, from.width(), from.height()
-                ).toBundle()
+                val scaleUp = LaunchTransitions.options(LaunchAnimation.ZOOM, binding.root, from)
                 if (!launch(bounds, scaleUp)) launchPrelude.clear()
             }
+        } else {
+            launch(bounds, options)
         }
     }
-
-    // Each style's options. Circle's is the fade the
-    // app opens with once its circle has filled the screen; Adaptive icon
-    // falls back to the plain scale-up when its icon can't be pictured.
-    private fun launchOptions(style: LaunchAnimation, anchor: View): android.os.Bundle = when (style) {
-        LaunchAnimation.SYSTEM, LaunchAnimation.REVEAL -> android.app.ActivityOptions
-            .makeClipRevealAnimation(anchor, 0, 0, anchor.width, anchor.height)
-        LaunchAnimation.ADAPTIVE_ICON, LaunchAnimation.ZOOM -> android.app.ActivityOptions
-            .makeScaleUpAnimation(anchor, 0, 0, anchor.width, anchor.height)
-        LaunchAnimation.CIRCLE -> android.app.ActivityOptions
-            .makeCustomAnimation(this, R.anim.launch_fade_enter, R.anim.launch_fade_exit)
-        LaunchAnimation.SLIDE_UP -> android.app.ActivityOptions
-            .makeCustomAnimation(this, R.anim.launch_slide_up_enter, R.anim.launch_slide_up_exit)
-        LaunchAnimation.BLINK -> android.app.ActivityOptions
-            .makeCustomAnimation(this, R.anim.launch_blink_enter, R.anim.launch_blink_exit)
-        LaunchAnimation.SLIDE_LEFT -> android.app.ActivityOptions
-            .makeCustomAnimation(this, R.anim.launch_slide_left_enter, R.anim.launch_slide_left_exit)
-    }.toBundle()
 
     private fun launchItem(item: LauncherItem, anchor: View? = null) {
         when (item.itemType) {
@@ -3414,7 +3430,7 @@ class LauncherActivity :
             ) {
                 if (homeClosed) {
                     launchShortcut(app.packageName, shortcut.id, app.userSerial, anchor)
-                    if (viewModel.state.value.prefs.folderCloseOnLaunch) source?.dismiss()
+                    if (viewModel.state.value.prefs.folderCloseOnLaunch) FolderPopup.closeAfterLaunch(source)
                     if (::search.isInitialized && search.isOpen) search.hide()
                     return@addShortcut
                 }
@@ -3477,8 +3493,9 @@ class LauncherActivity :
                 }
             }
         }
-        // A drawer folder lists its apps in the drawer's order, so it has no
-        // order of its own to Sort.
+        menu.addRow(getString(R.string.sort_alpha_action), R.drawable.ic_menu_sort) {
+            viewModel.reorderDrawerFolder(group.id, emptyList())
+        }
         menu.addRow(getString(R.string.select_apps), R.drawable.ic_menu_select_apps) { showDrawerGroupChecklist(group) }
         // Its page in Settings > Drawer groups: name, icon, tab or folder,
         // apps, and Delete.
@@ -4232,12 +4249,13 @@ class LauncherActivity :
 
     // A tap in a home folder's card. A folder inside opens in the card's
     // place (#369); Back then closes it, as a drawer folder's does.
-    private fun openFolderMember(anchor: View, member: LauncherItem, closeCard: () -> Unit) {
+    private fun openFolderMember(anchor: View, member: LauncherItem, card: () -> android.widget.PopupWindow?) {
         if (member.itemType == ItemType.FOLDER) {
-            closeCard()
+            card()?.dismiss()
             showFolderPopup(anchor, member)
         } else {
-            if (viewModel.state.value.prefs.folderCloseOnLaunch) closeCard()
+            // Left standing for the app to open over, closed behind it.
+            if (viewModel.state.value.prefs.folderCloseOnLaunch) FolderPopup.closeAfterLaunch(card())
             launchItem(member)
         }
     }
@@ -4291,7 +4309,7 @@ class LauncherActivity :
             showLabels = folderPrefs.folderLabels,
             labelPrefs = folderPrefs,
             iconScale = if (folderPrefs.folderMatchDesktop) folderPrefs.iconScale else folderPrefs.folderIconScale,
-            onClick = { openFolderMember(anchor, it) { popup?.dismiss() } },
+            onClick = { openFolderMember(anchor, it) { popup } },
             // An app in a home folder is a home icon like any other: its
             // menu while the finger is held, and a drag once it moves - to
             // another place in the folder, or out past the card's edge onto
@@ -4499,6 +4517,7 @@ class LauncherActivity :
         val held = HashMap<String, DrawerGroup>()
         val items = drawerFolderItems(group, members, held)
         var popup: android.widget.PopupWindow? = null
+        var reorder: FolderReorderDrag? = null
         // An app's menu open over the card, if any: it closes with the card.
         var memberMenu: SupernovaPopupMenu? = null
         // The group's name as of now: a rename typed into the title is saved
@@ -4513,14 +4532,18 @@ class LauncherActivity :
                 // A folder inside opens in this card's place; Back then
                 // closes it, not back to this one.
                 val child = held[item.id]
-                if (child != null || viewModel.state.value.prefs.folderCloseOnLaunch) popup?.dismiss()
+                if (child != null) {
+                    popup?.dismiss()
+                } else if (viewModel.state.value.prefs.folderCloseOnLaunch) {
+                    // Left standing for the app to open over, closed behind it.
+                    FolderPopup.closeAfterLaunch(popup)
+                }
                 child?.let { showDrawerFolderPopup(anchor, it, viewModel.drawerFolderApps(it)) }
                 item.toLaunchableApp()?.let { launchApp(it) }
             },
-            // An app in a drawer folder is a drawer icon like any other: its
-            // menu, and a drag to the home screen once the finger moves. The
-            // card is its own window, so the gesture's touches come in
-            // through its interceptor (below), not dispatchTouchEvent.
+            // Held apps reorder inside the card, as in a home folder. A
+            // drag past the card's edge continues onto the home screen.
+            // The card's window routes the gesture through its interceptor.
             onLongPress = { memberView, item ->
                 // A folder inside: the drawer folder's menu, and a drag of
                 // its apps to the home screen.
@@ -4536,6 +4559,7 @@ class LauncherActivity :
                         showDrawerItemMenu(memberView, app, source = popup).also { memberMenu = it }
                     }
                 }
+                reorder?.let(drag::armWindowDrag)
             }
         )
         adapter.decorateIcon = { icon, member ->
@@ -4569,13 +4593,21 @@ class LauncherActivity :
             animate = Animations.enabled(prefs),
             speed = Animations.factor(prefs),
             onRename = { newName -> groupName = viewModel.renameGroup(group, newName) },
-            onMenu = {
-                // The group editor rewrites the members pref; the drawer
-                // rebuilds from the emission, so close the stale popup.
-                popup?.dismiss()
-                // Titled with the name it has now: a rename in the title may
-                // not be stored yet.
-                showDrawerGroupChecklist(group, groupName)
+            onMenu = { button ->
+                memberMenu?.dismiss()
+                val menu = newItemPopup()
+                menu.addRow(getString(R.string.select_apps), R.drawable.ic_menu_select_apps) {
+                    popup?.dismiss()
+                    showDrawerGroupChecklist(group, groupName)
+                }
+                menu.addRow(getString(R.string.sort_alpha_action), R.drawable.ic_menu_sort) {
+                    viewModel.reorderDrawerFolder(group.id, emptyList())
+                    adapter.submit(com.supernova.launcher.data.LabelOrder.sorted(adapter.members) { it.label })
+                }
+                menu.show(button)
+                menu.makeModal()
+                memberMenu = menu
+                drag.activeItemPopup = menu
             },
             onDismiss = {
                 // A menu a shortcut is being dragged out of carries the rest
@@ -4597,6 +4629,14 @@ class LauncherActivity :
         // app held there, the drag it becomes, and the press that closes its
         // menu once modal (without also launching the app it lands on).
         popup?.let { window -> window.setTouchInterceptor { _, ev -> drag.routeGesture(ev, window) } }
+        reorder = (popup?.contentView as? ViewGroup)?.let { content ->
+            FolderReorderDrag(content, adapter, { viewModel.state.value.prefs }) { order ->
+                viewModel.reorderDrawerFolder(
+                    group.id,
+                    order.map { it.removePrefix("drawer-folder/") }
+                )
+            }
+        }
         activeFolderPopup = popup
         activeFolderAdapter = adapter
     }
@@ -5460,8 +5500,6 @@ class LauncherActivity :
 
         // Same vertical bias the gesture detector uses for swipe-up/down.
         private const val DRAWER_PULL_BIAS = 1.2f
-        // How long the Circle takes to fill the screen before the app opens.
-        private const val CIRCLE_FILL_MS = 280L
         // How long a folder member action waits for its change to be saved.
         private const val FOLDER_SAVE_WAIT_MS = 1_000L
         private const val PAGE_REBIND_WAIT_MS = 100L

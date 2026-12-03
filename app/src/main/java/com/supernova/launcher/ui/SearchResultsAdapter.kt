@@ -20,6 +20,7 @@ import com.supernova.launcher.databinding.ItemSearchCalcBinding
 import com.supernova.launcher.databinding.ItemSearchDividerBinding
 import com.supernova.launcher.databinding.ItemSearchHeaderBinding
 import com.supernova.launcher.databinding.ItemSearchRowBinding
+import com.supernova.launcher.databinding.ItemSearchSectionBinding
 import com.supernova.launcher.databinding.ItemSearchTopHitBinding
 import com.supernova.launcher.search.SearchChip
 import com.supernova.launcher.search.SearchResult
@@ -27,11 +28,10 @@ import kotlin.math.roundToInt
 
 // The search window's list. Empty query: suggested-shortcut
 // pills, the recently opened apps, a hairline, then the drawer's folders and
-// every app as a grid. With a query: a calculation, the top hit as a card (its shortcuts as
-// pills), the other app matches as grid tiles with the matched letters
-// bold, then cards/folders/shortcuts/contacts rows, and always
-// "Search with" and the provider marks at the end. Queries produce small
-// lists, so every submit is a full rebind (the item animator is off).
+// every app as a grid. Queries group app matches, app actions and other
+// local results into sections, separate from the bounded "Search with"
+// panel. Section and app order stay the same at either search-bar position.
+// Lists are small, so each submit rebinds (the item animator is off).
 class SearchResultsAdapter(
     private val appCatalog: AppCatalog,
     private val callbacks: Callbacks,
@@ -83,8 +83,9 @@ class SearchResultsAdapter(
             val apps: List<SearchResult.App>,
             val folders: List<SearchResult.Folder> = emptyList()
         ) : Row
-        data class Top(val hit: TopHit) : Row
-        data class ProviderIcons(val query: String) : Row
+        data class AppsSection(val apps: List<SearchResult.App>, val topHit: TopHit?) : Row
+        data class WebSection(val query: String, val links: List<SearchResult.Web>) : Row
+        data class AppActions(val key: String, val title: String, val actions: List<SearchResult.Shortcut>) : Row
         object RecentHeader : Row
         data class Recent(val query: String) : Row
     }
@@ -117,8 +118,7 @@ class SearchResultsAdapter(
     private var cardColor: Int = 0
     private var cardTextColor: Int = 0
 
-    // Grid columns for the app tiles; the controller derives it from the
-    // drawer's column setting.
+    // Search uses four columns for apps and provider tiles.
     var columns: Int = 4
     // The drawer's grid tile when its Rows are set: the app tiles take its
     // row height and fit. Null keeps them at their own height.
@@ -150,8 +150,9 @@ class SearchResultsAdapter(
         is Row.Shortcuts -> "suggested"
         Row.Divider -> "divider"
         is Row.AppGrid -> "grid"
-        is Row.Top -> "top"
-        is Row.ProviderIcons -> "providers"
+        is Row.AppsSection -> "apps-section"
+        is Row.WebSection -> "web-search"
+        is Row.AppActions -> "app-actions/${row.key}"
         Row.RecentHeader -> "recent-header"
         is Row.Recent -> "recent/${row.query}"
         is Row.Result -> when (val result = row.result) {
@@ -187,35 +188,60 @@ class SearchResultsAdapter(
         topHit: TopHit?,
         oneRowApps: Boolean = false
     ) {
+        val apps = appRows(results, topHit, oneRowApps)
+        val actions = actionRows(results, topHit)
+        val others = otherRows(results)
+        val links = results.filterIsInstance<SearchResult.Web>()
+        val web = if (links.isNotEmpty() || SearchMarks.hasProviders(prefs)) Row.WebSection(query, links) else null
+        val noMatches = apps.isEmpty() && actions.isEmpty() && others.isEmpty() && showNoMatches
         rows.clear()
-        results.filterIsInstance<SearchResult.Calculation>().mapTo(rows) { Row.Result(it) }
-        if (topHit != null) rows.add(Row.Top(topHit))
+        // Placement anchors the whole list; it never reverses its contents.
+        rows.addAll(apps)
+        rows.addAll(actions)
+        rows.addAll(others)
+        if (noMatches) rows.add(Row.Header(R.string.search_no_matches))
+        web?.let(rows::add)
+        notifyRowsChanged()
+    }
+
+    private fun appRows(results: List<SearchResult>, topHit: TopHit?, oneRow: Boolean): List<Row> {
         val apps = results.filterIsInstance<SearchResult.App>()
             .filter { it.app != topHit?.app }
-            .let { if (oneRowApps) it.take(columns) else it }
-        if (apps.isNotEmpty()) rows.add(Row.AppGrid(apps))
-        results.filterIsInstance<SearchResult.Card>().mapTo(rows) { Row.Result(it) }
-        results.filterIsInstance<SearchResult.Folder>().mapTo(rows) { Row.Result(it) }
-        // The card already lists the top hit's shortcuts.
-        results.filterIsInstance<SearchResult.Shortcut>()
-            .filter { topHit == null || it.packageName != topHit.app.packageName }
-            .mapTo(rows) { Row.Result(it) }
-        results.filterIsInstance<SearchResult.Contact>().mapTo(rows) { Row.Result(it) }
-        // Nothing on the phone matched: said, above the ways to search on.
-        if (rows.isEmpty() && showNoMatches) rows.add(Row.Header(R.string.search_no_matches))
-        // Every query ends with the providers; the web engine leads them.
-        // With every provider off it's the web engine alone, as a plain row.
-        // Only Google has a mark among them, so another engine keeps its row.
-        val webRows = results.filterIsInstance<SearchResult.Web>().map { Row.Result(it) }
-        if (SearchMarks.hasProviders(prefs)) {
-            val engine = prefs?.searchWebProvider ?: com.supernova.launcher.search.WebProvider.GOOGLE
-            if (engine != com.supernova.launcher.search.WebProvider.GOOGLE) rows.addAll(webRows)
-            rows.add(Row.Header(R.string.search_with))
-            rows.add(Row.ProviderIcons(query))
-        } else {
-            rows.addAll(webRows)
+            .let { if (oneRow) it.take(columns) else it }
+        return if (topHit == null && apps.isEmpty()) emptyList() else listOf(Row.AppsSection(apps, topHit))
+    }
+
+    private fun actionRows(results: List<SearchResult>, topHit: TopHit?): List<Row> {
+        val matchedApps = results.filterIsInstance<SearchResult.App>().map { it.app }
+        val groups = results.filterIsInstance<SearchResult.Shortcut>()
+            .filterNot {
+                topHit != null && it.packageName == topHit.app.packageName && it.userSerial == topHit.app.userSerial
+            }
+            .groupBy { "${it.userSerial}/${it.packageName}" }
+        val actions = groups.map { (key, shortcuts) ->
+            val first = shortcuts.first()
+            val app = matchedApps.firstOrNull {
+                it.packageName == first.packageName && it.userSerial == first.userSerial
+            }
+            Row.AppActions(key, app?.label ?: first.appName ?: first.packageName, shortcuts)
         }
-        notifyRowsChanged()
+        return if (actions.isEmpty()) emptyList() else listOf(Row.Header(R.string.search_results_actions)) + actions
+    }
+
+    private fun otherRows(results: List<SearchResult>): List<Row> {
+        val other = mutableListOf<Row>().apply {
+            results.filterIsInstance<SearchResult.Calculation>().mapTo(this) { Row.Result(it) }
+        }
+        fun section(title: Int, matches: List<SearchResult>) {
+            if (matches.isNotEmpty()) {
+                other.add(Row.Header(title))
+                matches.mapTo(other) { Row.Result(it) }
+            }
+        }
+        section(R.string.search_results_cards, results.filterIsInstance<SearchResult.Card>())
+        section(R.string.search_results_folders, results.filterIsInstance<SearchResult.Folder>())
+        section(R.string.search_results_contacts, results.filterIsInstance<SearchResult.Contact>())
+        return other
     }
 
     // An embedded surface with an empty query shows nothing of its own.
@@ -254,15 +280,18 @@ class SearchResultsAdapter(
         is Row.Shortcuts -> TYPE_SHORTCUTS
         Row.Divider -> TYPE_DIVIDER
         is Row.AppGrid -> TYPE_GRID
-        is Row.Top -> TYPE_TOP
-        is Row.ProviderIcons -> TYPE_PROVIDER_ICONS
+        is Row.AppsSection -> TYPE_APPS_SECTION
+        is Row.WebSection -> TYPE_WEB_SECTION
+        is Row.AppActions -> TYPE_APP_ACTIONS
         Row.RecentHeader -> TYPE_RECENT_HEADER
         is Row.Recent -> TYPE_ROW
-        is Row.Result -> when (row.result) {
-            is SearchResult.Calculation -> TYPE_CALC
-            is SearchResult.Card -> TYPE_CARD
-            else -> TYPE_ROW
-        }
+        is Row.Result -> resultViewType(row.result)
+    }
+
+    private fun resultViewType(result: SearchResult): Int = when (result) {
+        is SearchResult.Calculation -> TYPE_CALC
+        is SearchResult.Card -> TYPE_CARD
+        else -> TYPE_ROW
     }
 
     private fun fullWidth(view: View): View = view.apply {
@@ -279,7 +308,7 @@ class SearchResultsAdapter(
             TYPE_CARD -> CardHolder(
                 com.supernova.launcher.databinding.ItemFeedCustomBinding.inflate(inflater, parent, false)
             )
-            TYPE_TOP -> TopHitHolder(ItemSearchTopHitBinding.inflate(inflater, parent, false))
+            TYPE_APPS_SECTION -> AppsSectionHolder(ItemSearchSectionBinding.inflate(inflater, parent, false))
             TYPE_HEADER -> HeaderHolder(ItemSearchHeaderBinding.inflate(inflater, parent, false))
             TYPE_RECENT_HEADER -> recentHeader(parent)
             TYPE_DIVIDER -> DividerHolder(ItemSearchDividerBinding.inflate(inflater, parent, false))
@@ -288,7 +317,8 @@ class SearchResultsAdapter(
                 maxLines = 1
                 setPadding((16 * density).toInt(), (4 * density).toInt(), (16 * density).toInt(), 0)
             }) as FlowLayout)
-            TYPE_PROVIDER_ICONS -> ProviderIconsHolder(fullWidth(FrequentAppsRowView(parent.context)) as FrequentAppsRowView)
+            TYPE_WEB_SECTION -> WebSectionHolder(ItemSearchSectionBinding.inflate(inflater, parent, false))
+            TYPE_APP_ACTIONS -> AppActionsHolder(ItemSearchSectionBinding.inflate(inflater, parent, false))
             TYPE_FREQUENT -> FrequentHolder(fullWidth(FrequentAppsRowView(parent.context)) as FrequentAppsRowView)
             else -> RowHolder(ItemSearchRowBinding.inflate(inflater, parent, false))
         }
@@ -299,12 +329,13 @@ class SearchResultsAdapter(
             is Row.Header -> (holder as HeaderHolder).bind(row.title)
             is Row.Frequent -> (holder as FrequentHolder).bind(row.apps)
             is Row.Shortcuts -> (holder as ShortcutsHolder).bind(row.pills)
-            is Row.ProviderIcons -> (holder as ProviderIconsHolder).bind(row.query)
+            is Row.WebSection -> (holder as WebSectionHolder).bind(row)
+            is Row.AppActions -> (holder as AppActionsHolder).bind(row)
             Row.RecentHeader -> (holder as RecentHeaderHolder).bind()
             is Row.Recent -> (holder as RowHolder).bindRecent(row.query)
             Row.Divider -> (holder as DividerHolder).bind()
             is Row.AppGrid -> (holder as GridHolder).bind(row.apps, row.folders)
-            is Row.Top -> (holder as TopHitHolder).bind(row.hit)
+            is Row.AppsSection -> (holder as AppsSectionHolder).bind(row)
             is Row.Result -> when (val result = row.result) {
                 is SearchResult.Calculation -> (holder as CalcHolder).bind(result)
                 is SearchResult.Shortcut -> (holder as RowHolder).bindShortcut(result)
@@ -332,7 +363,7 @@ class SearchResultsAdapter(
         return spannable
     }
 
-    // The best match as a card: launches on tap, App info from the gear,
+    // The best match inside the Apps section: launches on tap, App info from the gear,
     // and the app's shortcuts as the same pills the cards use.
     private inner class TopHitHolder(
         private val binding: ItemSearchTopHitBinding
@@ -344,14 +375,13 @@ class SearchResultsAdapter(
 
         fun bind(hit: TopHit) {
             val context = binding.root.context
-            (binding.root.background?.mutate() as? android.graphics.drawable.GradientDrawable)?.setColor(cardColor)
             binding.topHitIcon.setImageDrawable(iconFor(hit.app))
             // Hidden while it was dragged; the holder comes back for the next
             // query.
             binding.topHitIcon.alpha = 1f
             binding.topHitLabel.text = hit.app.label
-            binding.topHitLabel.setTextColor(cardTextColor)
-            binding.topHitInfo.imageTintList = ColorStateList.valueOf(cardTextColor)
+            binding.topHitLabel.setTextColor(textColor)
+            binding.topHitInfo.imageTintList = ColorStateList.valueOf(textColor)
             binding.topHitInfo.setOnClickListener { callbacks.onAppInfo(hit.app) }
             binding.topHitRow.contentDescription = hit.app.label
             binding.topHitRow.setOnClickListener { callbacks.onApp(it, hit.app) }
@@ -361,18 +391,18 @@ class SearchResultsAdapter(
                 callbacks.onAppLongPress(binding.topHitIcon, hit.app)
                 true
             }
-            binding.topHitDivider.setBackgroundColor((0x33 shl 24) or (cardTextColor and 0xFFFFFF))
+            binding.topHitDivider.setBackgroundColor((0x33 shl 24) or (textColor and 0xFFFFFF))
             val flow = binding.topHitShortcuts
             val key = hit.shortcuts.map { listOf(it.userSerial, it.packageName, it.shortcutId, it.label) } +
-                cardTextColor
+                textColor
             if (key != pillsKey || flow.childCount != hit.shortcuts.size) {
                 pillsKey = key
                 flow.removeAllViews()
                 hit.shortcuts.forEach { shortcut ->
                     flow.addView(
                         CardViewBinder.pill(
-                            context, shortcut.icon, shortcut.label, cardTextColor,
-                            onLongPress = { view -> callbacks.onShortcutLongPress(view, shortcut) }
+                            context, shortcut.icon, shortcut.label, textColor,
+                            onLongPress = { view -> callbacks.onShortcutLongPress(view, shortcut) }, tall = true
                         ) { view ->
                             callbacks.onShortcut(view, shortcut)
                         }
@@ -389,11 +419,11 @@ class SearchResultsAdapter(
 
     // App tiles, the drawer's own cell, in a fixed-column grid.
     private inner class GridHolder(private val grid: SearchGridView) : RecyclerView.ViewHolder(grid) {
-        fun bind(apps: List<SearchResult.App>, folders: List<SearchResult.Folder>) {
+        fun bind(apps: List<SearchResult.App>, folders: List<SearchResult.Folder>, inSection: Boolean = false) {
             grid.columns = columns
-            // The drawer's side padding once it is wider than the grid's own,
-            // so the tiles sit in the drawer's columns.
-            val side = (gridSideDp() * grid.resources.displayMetrics.density).toInt()
+            // Sections supply their own inset; standalone grids keep the
+            // drawer's side padding once it is wider than the grid's own.
+            val side = if (inSection) 0 else (gridSideDp() * grid.resources.displayMetrics.density).toInt()
             if (grid.paddingLeft != side || grid.paddingRight != side) grid.setPadding(side, 0, side, 0)
             // The tiles already there are bound again rather than replaced
             // (see rowIds): one taken out from under a finger took its
@@ -708,22 +738,130 @@ class SearchResultsAdapter(
     ) : RecyclerView.ViewHolder(binding.root) {
         fun bind(@StringRes title: Int) {
             binding.headerLabel.setText(title)
-            binding.headerLabel.setTextColor(textColor)
+            binding.headerLabel.setTextColor(
+                androidx.core.graphics.ColorUtils.setAlphaComponent(textColor, SECTION_TITLE_ALPHA)
+            )
         }
     }
 
-    // Brand marks for the configured providers, the web engine first so a web
-    // search stays reachable even when Google is not one of the chips.
-    private inner class ProviderIconsHolder(
-        private val view: FrequentAppsRowView
-    ) : RecyclerView.ViewHolder(view) {
-        fun bind(query: String) {
-            view.bind(
-                SearchMarks.entries(view.context, prefs, renderer(view.context), accentColor) { chip ->
-                    callbacks.onChip(chip, query)
-                },
-                SearchMarks.MARK_DP
+    private fun styleSection(binding: ItemSearchSectionBinding) {
+        val density = binding.root.resources.displayMetrics.density
+        binding.root.background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = SECTION_RADIUS_DP * density
+            setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(textColor, SECTION_FILL_ALPHA))
+            setStroke(density.toInt().coerceAtLeast(1),
+                androidx.core.graphics.ColorUtils.setAlphaComponent(textColor, SECTION_OUTLINE_ALPHA))
+        }
+        binding.searchSectionTitle.setTextColor(textColor)
+    }
+
+    private inner class AppsSectionHolder(
+        private val binding: ItemSearchSectionBinding
+    ) : RecyclerView.ViewHolder(binding.root) {
+        private val top = TopHitHolder(
+            ItemSearchTopHitBinding.inflate(
+                LayoutInflater.from(binding.root.context), binding.searchSectionContent, false
             )
+        )
+        private val grid = GridHolder(SearchGridView(binding.root.context))
+
+        init {
+            binding.searchSectionContent.addView(top.itemView)
+            binding.searchSectionContent.addView(grid.itemView)
+        }
+
+        fun bind(row: Row.AppsSection) {
+            styleSection(binding)
+            binding.searchSectionTitle.setText(R.string.search_results_apps)
+            top.itemView.visibility = if (row.topHit == null) View.GONE else View.VISIBLE
+            row.topHit?.let(top::bind)
+            grid.itemView.visibility = if (row.apps.isEmpty()) View.GONE else View.VISIBLE
+            grid.bind(row.apps, emptyList(), inSection = true)
+        }
+    }
+
+    private inner class WebSectionHolder(
+        private val binding: ItemSearchSectionBinding
+    ) : RecyclerView.ViewHolder(binding.root) {
+        private val providers = SearchGridView(binding.root.context)
+        private val links = mutableListOf<RowHolder>()
+
+        init {
+            binding.searchSectionContent.addView(providers)
+        }
+
+        fun bind(row: Row.WebSection) {
+            styleSection(binding)
+            binding.searchSectionTitle.setText(R.string.search_with)
+            val hasProviders = SearchMarks.hasProviders(prefs)
+            val shownLinks = row.links.filter {
+                !hasProviders || it.provider.provider != com.supernova.launcher.search.WebProvider.GOOGLE
+            }
+            while (links.size > shownLinks.size) {
+                binding.searchSectionContent.removeView(links.removeAt(links.lastIndex).itemView)
+            }
+            while (links.size < shownLinks.size) {
+                val link = ItemSearchRowBinding.inflate(LayoutInflater.from(binding.root.context),
+                    binding.searchSectionContent, false)
+                binding.searchSectionContent.addView(link.root, links.size)
+                links.add(RowHolder(link))
+            }
+            shownLinks.forEachIndexed { index, link -> links[index].bindWeb(link) }
+            providers.visibility = if (hasProviders) View.VISIBLE else View.GONE
+            if (hasProviders) {
+                val entries = SearchMarks.entries(providers.context, prefs, renderer(providers.context), accentColor) {
+                    callbacks.onChip(it, row.query)
+                }
+                providers.columns = columns
+                if (providers.childCount > entries.size) {
+                    providers.removeViews(entries.size, providers.childCount - entries.size)
+                }
+                val inflater = LayoutInflater.from(providers.context)
+                while (providers.childCount < entries.size) {
+                    providers.addView(ItemDrawerAppBinding.inflate(inflater, providers, false).root)
+                }
+                entries.forEachIndexed { index, entry ->
+                    val tile = ItemDrawerAppBinding.bind(providers.getChildAt(index))
+                    tile.appIcon.setImageDrawable(entry.icon)
+                    prefs?.let {
+                        LabelStyler.apply(tile.appLabel, it, onWallpaper = false, context = LabelContext.DRAWER)
+                    }
+                    tile.appLabel.text = entry.label
+                    tile.appLabel.setTextColor(textColor)
+                    fitTile(tile)
+                    tile.root.contentDescription = entry.label
+                    tile.root.setOnClickListener { entry.onTap(it) }
+                }
+            }
+        }
+    }
+
+    private inner class AppActionsHolder(
+        private val binding: ItemSearchSectionBinding
+    ) : RecyclerView.ViewHolder(binding.root) {
+        private val flow = FlowLayout(binding.root.context)
+        private var contentKey: List<Any?>? = null
+
+        init {
+            binding.searchSectionContent.addView(flow)
+        }
+
+        fun bind(row: Row.AppActions) {
+            styleSection(binding)
+            binding.searchSectionTitle.text = row.title
+            val key = row.actions.map { listOf(it.userSerial, it.packageName, it.shortcutId, it.label) } +
+                listOf(textColor, prefs?.hashCode())
+            // Restore a pill hidden while it was dragged out of search.
+            for (i in 0 until flow.childCount) flow.getChildAt(i).alpha = 1f
+            if (key == contentKey) return
+            contentKey = key
+            flow.removeAllViews()
+            row.actions.forEach { shortcut ->
+                flow.addView(CardViewBinder.pill(
+                    flow.context, shortcut.icon, shortcut.label, textColor,
+                    onLongPress = { callbacks.onShortcutLongPress(it, shortcut) }, tall = true
+                ) { callbacks.onShortcut(it, shortcut) })
+            }
         }
     }
 
@@ -750,19 +888,24 @@ class SearchResultsAdapter(
     private fun gridSideDp(): Int = maxOf(GRID_SIDE_DP, prefs?.drawerPaddingH ?: 0)
 
     private companion object {
+        const val SECTION_TITLE_ALPHA = 0xB3
+        const val SECTION_RADIUS_DP = 18
+        const val SECTION_FILL_ALPHA = 0x06
+        const val SECTION_OUTLINE_ALPHA = 0x26
         const val GRID_SIDE_DP = 8
         const val ACTION_TAG = "contact-action"
         const val TYPE_ROW = 0
         const val TYPE_CALC = 1
         const val TYPE_HEADER = 3
         const val TYPE_FREQUENT = 4
-        const val TYPE_PROVIDER_ICONS = 5
+        const val TYPE_WEB_SECTION = 5
         const val TYPE_CARD = 6
-        const val TYPE_TOP = 7
+        const val TYPE_APPS_SECTION = 7
         const val TYPE_GRID = 8
         const val TYPE_SHORTCUTS = 9
         const val TYPE_DIVIDER = 10
         const val TYPE_RECENT_HEADER = 11
+        const val TYPE_APP_ACTIONS = 12
         // The calculator's expression, a step back from its result.
         const val CALC_EXPRESSION_ALPHA = 0xB3
         private const val APP_NAME_ALPHA = 0xB3
